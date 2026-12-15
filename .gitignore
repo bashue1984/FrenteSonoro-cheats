@@ -1,0 +1,5 @@
+source/
+venv/
+*.zip
+__pycache__/
+*.log

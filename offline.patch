@@ -1,0 +1,2119 @@
+diff --git a/inicio_local.py b/inicio_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..eee2e162a84d5c3f19ee0a039eed84b045032e78
+--- /dev/null
++++ b/inicio_local.py
+@@ -0,0 +1,101 @@
++"""Launcher for the separate offline add-on. The installed game supplies the data."""
++from __future__ import annotations
++
++import json
++import os
++from pathlib import Path
++import re
++import sys
++import tempfile
++import traceback
++
++
++def _comprobar(raiz):
++	if not (raiz / "FrenteSonoro.exe").is_file() or not (raiz / "data/datos/clases.fsd").is_file():
++		raise ValueError("Keep the entire FrenteSonoro cheats folder inside the original FrenteSonoro 1.4.10 folder.")
++	cambios = (raiz / "CHANGELOG.md").read_text(encoding="utf-8-sig")
++	primera = re.search(r"^##\s+(\d+\.\d+\.\d+)\b", cambios, re.M)
++	if not primera or primera[1] != "1.4.10":
++		raise ValueError("This add-on requires the original FrenteSonoro 1.4.10 installation.")
++
++
++def _verificar():
++	from juego.nucleo import procesador
++	if not procesador.preparar():
++		raise RuntimeError("Runtime check failed")
++	from juego.interfaz.app import App
++	from juego.interfaz.menu_trucos import opcion_trucos_locales
++	from juego.interfaz.pantallas import MenuPrincipal
++	from juego.interfaz import partida
++	from juego.mundo import catalogo
++	from juego.simulacion import trucos_locales as tl
++	from juego.nucleo import i18n
++	app = App(pruebas=True)
++	try:
++		app.poner(MenuPrincipal(app))
++		titulos = []
++		for lang in ("es", "en", "zh"):
++			i18n.cargar(lang)
++			opcion_trucos_locales(app).accion()
++			titulos.append(str(app.pila[-1].titulo))
++			app.quitar()
++		if len(set(titulos)) != 3:
++			raise RuntimeError("Language menu did not change")
++		i18n.cargar("en")
++		app.cfg.poner("trucos_locales", {k: True for k in tl.CLAVES})
++		j = partida.iniciar_local(app, catalogo.ficha("valle_del_trigo"), "conquista", bots=3)
++		if j is None:
++			raise RuntimeError("Unable to start practice match")
++		sim = j.f.sim
++		s = sim.soldados[j.jid]
++		if not s.vivo and not sim.aparecer(s, "base"):
++			raise RuntimeError("Player did not spawn")
++		sim.t += 20
++		for _ in range(100):
++			sim.paso()
++		if not s.vivo or not tl.resumen(sim)["infinito"] or len(s.ranuras) < 20:
++			raise RuntimeError("Profile and inventory check failed")
++		sim.matar(s, None, "caida")
++		if not s.vivo or any(tl.activo(sim, a, "invencible") for a in sim.soldados.values() if a is not s):
++			raise RuntimeError("Unexpected protection scope")
++		j.f.cerrar()
++		return {"ok": True, "menu": titulos, "ticks": 100, "slots": len(s.ranuras), "soldiers": len(sim.soldados)}
++	finally:
++		app.cerrar()
++
++
++def ejecutar():
++	paquete = Path(sys.executable).resolve().parent
++	sys.frente_comunidad = True
++	import juego
++	juego.NOMBRE = "Frente Sonoro cheats"
++	if len(sys.argv) == 4 and sys.argv[1] == "--check-local":
++		raiz, salida = map(lambda nombre: Path(nombre).resolve(), sys.argv[2:])
++		if salida.exists() or salida.is_relative_to(raiz):
++			return 2
++		try:
++			_comprobar(raiz)
++			with tempfile.TemporaryDirectory() as d:
++				os.environ.update(FRENTE_DATA=str(raiz / "data"), FRENTE_CONFIG=d, SDL_VIDEODRIVER="dummy",
++								  SDL_AUDIODRIVER="dummy", PYGAME_HIDE_SUPPORT_PROMPT="1")
++				informe = _verificar()
++		except Exception:
++			informe = {"ok": False, "error": traceback.format_exc()}
++		salida.write_text(json.dumps(informe, ensure_ascii=False, indent=2), encoding="utf-8")
++		return 0 if informe["ok"] else 1
++	try:
++		_comprobar(paquete.parent)
++		os.environ["FRENTE_DATA"] = str(paquete.parent / "data")
++		os.environ["FRENTE_CONFIG"] = str(paquete / "local" / "config")
++		os.chdir(paquete)
++		sys.argv[:] = [sys.argv[0], "--sin-actualizar"]
++		from main import main
++		return main()
++	except Exception as exc:
++		import ctypes
++		ctypes.windll.user32.MessageBoxW(None, str(exc), "FrenteSonoro cheats", 0x10)
++		return 1
++
++
++if __name__ == "__main__":
++	sys.exit(ejecutar())
+diff --git a/juego/interfaz/app.py b/juego/interfaz/app.py
+index b5d4136f33dc7222a059c0e3596007252a7d3a26..810e480169cf34a0de6e99d7dbed632eadb30a3f 100644
+--- a/juego/interfaz/app.py
++++ b/juego/interfaz/app.py
+@@ -589,6 +589,9 @@ def salir(self) -> None:
+ 
+ 	def cerrar(self) -> None:
+ 		log.info("Cerrando el juego")
++		from ..simulacion.trucos_locales import guardar
++		for pantalla in getattr(self, "pila", ()):
++			guardar(getattr(getattr(pantalla, "f", None), "sim", None))
+ 		try:
+ 			if hasattr(self.__dict__.get("banco"), "cancelar"):
+ 				self.banco.cancelar()                 # una carga de sonidos a medias se para
+diff --git a/juego/interfaz/juego.py b/juego/interfaz/juego.py
+index 36187f9b7dd98c02a76f15052990264093331b45..7eaa570c0201f528a3c689756311c5878129097d 100644
+--- a/juego/interfaz/juego.py
++++ b/juego/interfaz/juego.py
+@@ -1077,7 +1077,14 @@ def _evento(self, e: dict) -> None:
+ 				self.blanco = None
+ 			elif e.get("asesino") == self.jid:
+ 				self.bajas_mias += 1
+-				voz.decir(tr("Baja: {n}.").format(n=e.get("victima_nombre", "")), False, 2)
++				texto = tr("Baja: {n}.").format(n=e.get("victima_nombre", ""))
++				if getattr(getattr(self.f, "sim", None), "_trucos_locales", None):
++					from ..nucleo.i18n import de_dict
++					if e.get("arma") == "devuelto":
++						texto += " " + de_dict({"es": "Impacto devuelto.", "en": "Hit reflected.", "zh": "已反弹伤害。"})
++					elif e.get("arma") == "contacto":
++						texto += " " + de_dict({"es": "Por contacto.", "en": "On contact.", "zh": "接触击败。"})
++				voz.decir(texto, False, 2)
+ 				self.orient.blanco_abatido(e.get("victima"))
+ 
+ 			elif detalle == "mucho" and e.get("victima_nombre"):
+@@ -1154,6 +1161,16 @@ def _evento(self, e: dict) -> None:
+ 					  tr("vida {v}").format(v=e.get("vida", 0)), tr({"pie": "de pie", "agachado": "agachado", "tumbado": "tumbado"}.get(e.get("postura"), ""))]
+ 			if e.get("vehiculo") is not None:
+ 				partes.append(tr("en un vehículo"))
++			sim = getattr(self.f, "sim", None)
++			if getattr(sim, "_trucos_locales", None) is not None:
++				from ..simulacion.trucos_locales import resumen
++				from ..nucleo.i18n import de_dict
++				estado = resumen(sim)
++				if estado["original"]:
++					partes[0] = tr("Ahora eres {n}").format(n=estado["nombre"])
++					partes.append(de_dict({"es": "Trucos activos", "en": "Cheats resumed", "zh": "作弊已恢复"}))
++				else:
++					partes.append(de_dict({"es": "Trucos en pausa", "en": "Cheats paused", "zh": "作弊已暂停"}))
+ 			voz.aviso(", ".join(x for x in partes if x) + ".", 3, 1)
+ 			self.aparicion_abierta = False
+ 		elif t == "trampa" and e.get("para") == self.jid:
+diff --git a/juego/interfaz/menu_trucos.py b/juego/interfaz/menu_trucos.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f41129abed154bc14d3256580c3c23f74e05038
+--- /dev/null
++++ b/juego/interfaz/menu_trucos.py
+@@ -0,0 +1,90 @@
++"""Opciones habladas para la próxima partida local en solitario."""
++from __future__ import annotations
++
++from ..nucleo.i18n import de_dict
++from .menus import Menu, Opcion
++
++
++def _texto(es: str, en: str, zh: str) -> str:
++	return de_dict({"es": es, "en": en, "zh": zh})
++
++
++def opcion_trucos_locales(app) -> Opcion:
++	titulo = _texto("Trucos sin conexión", "Offline cheats", "离线作弊")
++	ayuda = _texto(
++		"Elige los trucos para tu próxima partida en solitario. Se guardan en este equipo y no afectan a las partidas ni a los perfiles en línea.",
++		"Choose cheats for your next solo match. Settings stay on this device and leave online matches and profiles unchanged.",
++		"为下一场单人游戏选择作弊选项。设置只保存在本机，不会影响联网对战或在线个人资料。",
++	)
++	return Opcion(titulo, lambda: app.poner(MenuTrucosLocales(app, titulo)), ayuda, clave="trucos_locales")
++
++
++class MenuTrucosLocales(Menu):
++	def __init__(self, app, titulo):
++		cfg = app.cfg
++
++		def casilla(clave, texto, ayuda):
++			ruta = f"trucos_locales.{clave}"
++
++			def activa():
++				return cfg.obtener(ruta, False) is True
++
++			return Opcion(texto, lambda: cfg.poner(ruta, not activa()), ayuda, casilla=activa, clave=ruta)
++
++		intro = _texto(
++			"Desde la próxima partida en solitario, los trucos solo se aplican a tu soldado original. Se pausan al controlar a un compañero y se reanudan al volver. Intro cambia la opción. F1 da ayuda",
++			"From your next solo match, cheats apply only to your original soldier. They pause when you control a squadmate and resume when you return. Enter toggles an option. F1 explains it",
++			"从下一场单人游戏起，作弊只对你的初始角色生效。操控队友时暂停，切回原角色时恢复。按回车键切换选项，按 F1 收听帮助",
++		)
++		nombre = cfg.obtener("general.nombre_jugador", "")
++		ops = [
++			casilla("permanente", _texto("Protagonista permanente", "Persistent character", "保留主角"),
++				_texto(
++					"Tu personaje usa el nombre de tu perfil, {nombre}. Conserva las bonificaciones positivas y el equipo copiado entre partidas sin conexión.",
++					"Your character uses your profile name, {nombre}. Positive bonuses and copied equipment carry over between offline matches.",
++					"主角使用个人资料中的名字“{nombre}”。离线对局之间保留增益和复制的装备。",
++				).format(nombre=nombre)),
++			casilla("invencible", _texto("Invencibilidad", "Invincibility", "无敌"),
++				_texto(
++					"Evita el daño y la muerte directa de tu soldado. También protege el vehículo que pilotas.",
++					"Prevents damage and instant death for your soldier. Also protects the vehicle you control.",
++					"防止你的角色受到伤害或立即死亡，也会保护你正在驾驶的载具。",
++				)),
++			casilla("salud", _texto("Salud siempre al máximo", "Always full health", "始终满血"),
++				_texto(
++					"Restablece continuamente la salud máxima de tu clase y cura las heridas activas. La invencibilidad se activa por separado.",
++					"Continuously restores your class’s full health and clears ongoing injuries. Invincibility is a separate option.",
++					"持续将生命值恢复至当前兵种的上限，并清除持续性伤势。无敌需单独开启。",
++				)),
++			casilla("devolver", _texto("Devolver impactos", "Reflect hits", "反弹伤害"),
++				_texto(
++					"Devuelve los impactos enemigos a quien los causó.",
++					"Reflects hostile hits back to the attacker.",
++					"将敌方造成的伤害反弹给攻击者。",
++				)),
++			casilla("contacto", _texto("Derrotar al contacto", "Defeat enemies on contact", "接触时击败敌人"),
++				_texto(
++					"Derrota a los personajes enemigos controlados por el juego cuando tu soldado los toca.",
++					"Defeats computer-controlled enemies when your soldier touches them.",
++					"当你的角色碰到由电脑控制的敌人时，立即击败对方。",
++				)),
++			casilla("equipo", _texto("Todo el equipo", "All equipment", "全部装备"),
++				_texto(
++					"Añade todas las variantes de equipo disponibles para el jugador en el mejor estado que admite cada una.",
++					"Adds all playable equipment variants in the best condition each one supports.",
++					"获得玩家可用的全部装备型号，每件装备均为其支持的最佳状态。",
++				)),
++			casilla("municion", _texto("Reponer munición y suministros", "Replenish ammunition and supplies", "补充弹药与物资"),
++				_texto(
++					"Repone los suministros, incluidos los del equipo montado y los artículos de un solo uso.",
++					"Replenishes supplies, including those for mounted equipment and single-use items.",
++					"持续补充物资，包括载具装备的补给和一次性物品。",
++				)),
++			casilla("fusion", _texto("Fusión de armadura", "Armour fusion", "护甲融合"),
++				_texto(
++					"Guarda el mejor valor de armadura de tu personaje aunque desactives Protagonista permanente. A partir de 100, la protección es infinita. La salud y la invencibilidad se ajustan aparte.",
++					"Saves your best armour rating even with Persistent character off. At 100 or more, armour protection becomes infinite. Health and invincibility are separate options.",
++					"即使关闭“保留主角”，也会保存角色的最高护甲值。达到或超过 100 后，护甲防护变为无限。生命值与无敌需另行设置。",
++				)),
++		]
++		super().__init__(app, titulo, ops, intro=intro)
+diff --git a/juego/interfaz/pantallas.py b/juego/interfaz/pantallas.py
+index 0b7d0b696d0a5978a865383fec66fa8f111011f7..63f09474371d0172d68564e84d689f8043cd123b 100644
+--- a/juego/interfaz/pantallas.py
++++ b/juego/interfaz/pantallas.py
+@@ -18,6 +18,7 @@
+ from ..nucleo.i18n import tr
+ from ..simulacion import datos, generador_misiones, modos
+ from . import partida
++from .menu_trucos import opcion_trucos_locales
+ from .menus import Dialogo, EntradaTexto, Menu, Opcion, Pantalla, ajuste, confirmar
+ from .teclado import CONTEXTOS
+ 
+@@ -80,6 +81,7 @@ def grupo(titulo, ops, ayuda=""):
+ 			grupo(tr("Crear"), crear, tr("Los generadores de misiones y de mapas, y el editor de contenidos.")),
+ 			grupo(tr("Aprender y ayuda"), aprender, tr("Los sonidos del juego, el arsenal, el laboratorio de sonido 3D, el campo de tiro y los retos de oído, el glosario, el manual y las teclas.")),
+ 			Opcion(tr("Opciones"), lambda: menu_opciones(app), tr("Todo lo que se puede ajustar: perfil, asistente de configuración, sonido, voz, ayudas, avisos, teclas y mando.")),
++			opcion_trucos_locales(app),
+ 			Opcion(tr("Mods"), lambda: app.poner(MenuMods(app)), tr("Los mods instalados: actívalos o desactívalos y lee qué trae cada uno.")),
+ 			Opcion(tr("Tu perfil"), lambda: mostrar_perfil(app), tr("Tus partidas, victorias, bajas, campañas, medallas y tutoriales hechos.")),
+ 			Opcion(tr("Completar la actualización"), lambda: completar_recursos(app),
+@@ -123,8 +125,8 @@ def _editor(self):
+ 		import sys as _sys
+ 		try:
+ 			if getattr(_sys, "frozen", False):
+-				exe = rutas.base() / "FrenteSonoroEditor.exe"
+-				subprocess.Popen([str(exe)], cwd=str(rutas.base()))
++				exe = (rutas.base().parent if getattr(_sys, "frente_comunidad", False) else rutas.base()) / "FrenteSonoroEditor.exe"
++				subprocess.Popen([str(exe)], cwd=str(exe.parent))
+ 			else:
+ 				pyw = Path(_sys.executable).with_name("pythonw.exe")
+ 				subprocess.Popen([str(pyw if pyw.exists() else _sys.executable), str(rutas.base() / "editor.py")], cwd=str(rutas.base()))
+@@ -1610,7 +1612,21 @@ def _config_actualizador(app, url: str | None = None):
+ 	return cfg
+ 
+ 
++def _edicion_local(app, manual):
++	import sys
++	if not getattr(sys, "frente_comunidad", False):
++		return False
++	if manual:
++		from ..nucleo.i18n import de_dict
++		app.voz.decir(de_dict({"es": "Actualiza el juego original por separado. Este complemento es para la versión 1.4.10.",
++							  "en": "Update the original game separately. This add-on is for version 1.4.10.",
++							  "zh": "请单独更新原版游戏。本扩展适用于 1.4.10 版。"}), True)
++	return True
++
++
+ def buscar_actualizaciones(app, manual: bool = False) -> None:
++	if _edicion_local(app, manual):
++		return
+ 	from ..servicios import actualizador as act
+ 	if manual:
+ 		app.voz.decir(tr("Buscando actualizaciones..."), True)
+@@ -1689,6 +1705,8 @@ def reiniciar_juego(app) -> None:
+ 
+ 
+ def completar_recursos(app, automatico: bool = False) -> None:
++	if _edicion_local(app, not automatico):
++		return
+ 	"""1.4.9: descarga de la versión instalada lo que la actualización automática no copió (juego/servicios/recursos.py).
+ 	1.4.10: también sola al arrancar la versión nueva («automatico»), y al acabar reinicia el juego para cargarlo todo."""
+ 	from ..servicios import actualizador as act
+diff --git a/juego/interfaz/pantallas_partida.py b/juego/interfaz/pantallas_partida.py
+index f75231818e45eaf3ae4f44f111cf2fda9e4a90da..b17872832254b5e49e55d8713b1c4999fb1a0ab1 100644
+--- a/juego/interfaz/pantallas_partida.py
++++ b/juego/interfaz/pantallas_partida.py
+@@ -11,6 +11,7 @@
+ from ..simulacion.entidades import Entrada
+ from . import ayudas
+ from .menus import Dialogo, Menu, Opcion, Pantalla, ajuste, confirmar
++from .pausa_local import opciones_locales
+ from .teclado import CONTEXTOS
+ 
+ 
+@@ -164,6 +165,9 @@ def a_la_lista():
+ 		ops.insert(len(ops) - 1, Opcion(tr("Volver a los tutoriales"), a_la_lista, tr("Sale de este tutorial y vuelve a la lista de tutoriales. Pregunta antes.")))
+ 	titulo = tr("Pausa") if not getattr(juego.f, "en_red", False) else tr("Menú de la partida (la partida en red sigue)")
+ 	m = Menu(app, titulo, ops, al_escape=continuar, con_volver=False)
++	locales = opciones_locales(app, juego, m)
++	if locales:
++		m.poner_opciones(ops[:-1] + locales + ops[-1:])
+ 	app.poner(m)
+ 
+ 
+@@ -241,6 +245,8 @@ def __init__(self, app, juego):
+ 		self.app = app                           # antes de Menu.__init__: lo usan los cálculos de abajo
+ 		self.juego = juego
+ 		est = juego.estado
++		from ..simulacion.trucos_locales import guardar
++		guardar(getattr(getattr(juego, "f", None), "sim", None))
+ 
+ 		yo = juego.yo or {}
+ 		mi = yo.get("equipo", "A")
+diff --git a/juego/interfaz/partida.py b/juego/interfaz/partida.py
+index f2039b5c0446381b4c05f421499fff2fdf374884..802502ed4faf1a2e066efc7bca9c59ac72fb83cd 100644
+--- a/juego/interfaz/partida.py
++++ b/juego/interfaz/partida.py
+@@ -83,6 +83,8 @@ def iniciar_local(
+ 		sim.poner_modo(modo)
+ 		if mision:
+ 			modo.jugador_id = jugador.id
++		from ..simulacion.trucos_locales import vincular
++		vincular(sim, jugador, cfg.obtener("trucos_locales", {}), cfg)
+ 		fuente = FuenteLocal(sim, jugador.id, ficha_mapa)
+ 	except Exception:
+ 		app.fallo("preparar la partida")
+diff --git a/juego/interfaz/pausa_local.py b/juego/interfaz/pausa_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..df220103b9df1ac551a9bab7bb9436babee2ac32
+--- /dev/null
++++ b/juego/interfaz/pausa_local.py
+@@ -0,0 +1,145 @@
++"""Consulta del protagonista y su inventario desde la pausa sin conexión."""
++from __future__ import annotations
++
++import unicodedata
++
++from ..nucleo.i18n import tr
++from ..simulacion import datos, trucos_locales
++from .menu_trucos import _texto
++from .menus import Dialogo, EntradaTexto, Menu, Opcion
++
++
++def _resumen(juego):
++	if getattr(juego.f, "en_red", False):
++		return {}
++	sim = getattr(juego.f, "sim", None)
++	if getattr(sim, "_trucos_locales", None) is None:
++		return {}
++	return trucos_locales.resumen(sim)
++
++
++def _estado(app, titulo, datos):
++	def estado(clave):
++		return tr("activado") if datos[clave] else tr("desactivado")
++
++	control = _texto("Controlas a tu soldado", "You control your soldier", "正在操控初始角色") if datos["original"] else _texto(
++		"Controlas a un compañero. Los trucos están en pausa", "You control a squadmate. Cheats are paused", "正在操控队友，作弊已暂停")
++	blindaje = str(datos["blindaje"])
++	if datos["infinito"]:
++		blindaje += ", " + _texto("infinita", "infinite", "无限")
++	lineas = [
++		f"{datos['nombre']}. {control}",
++		_texto("Protagonista permanente", "Persistent character", "保留主角") + ", " + estado("permanente"),
++		_texto("Armadura", "Armour", "护甲") + ", " + blindaje,
++		_texto("Todo el equipo", "All equipment", "全部装备") + ", " + estado("equipo"),
++		_texto("Reponer munición y suministros", "Replenish ammunition and supplies", "补充弹药与物资") + ", " + estado("municion"),
++		_texto("Partidas, {n}. Puntos, {p}", "Matches, {n}. Points, {p}", "对局数 {n}。积分 {p}").format(n=datos["partidas"], p=datos["puntos"]),
++	]
++	app.poner(Dialogo(app, titulo, lineas))
++
++
++def _normalizar(texto):
++	return "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
++
++
++def _en_control(juego):
++	return _resumen(juego).get("original") and juego.yo.get("vivo")
++
++
++class InventarioLocal(Menu):
++	"""La búsqueda conserva los índices reales de las ranuras, incluso las del asiento."""
++
++	def __init__(self, app, juego, pausa, titulo):
++		super().__init__(app, titulo)
++		self.juego = juego
++		self.pausa = pausa
++		self.puesto = self._puesto()
++		self._filtrar("")
++
++	def _puesto(self):
++		yo = self.juego.yo
++		return yo.get("vehiculo"), yo.get("asiento")
++
++	def _buscar(self):
++		pregunta = _texto("Parte del nombre del objeto", "Part of the item name", "请输入部分物品名称")
++		self.app.poner(EntradaTexto(self.app, pregunta, self._filtrar))
++
++	def _filtrar(self, consulta):
++		buscar = _texto("Buscar por nombre", "Search by name", "按名称搜索")
++		ayuda = _texto("Escribe parte del nombre. Deja el campo vacío para ver todo.",
++					   "Enter part of a name. Leave it blank to list everything.", "输入名称的一部分。留空则显示全部。")
++		ops = [Opcion(buscar, self._buscar, ayuda)]
++		filtro = _normalizar(consulta)
++		ranuras, actual = self.juego._ranuras_actuales()
++		elegir = _texto("Intro selecciona este objeto y reanuda la partida.", "Enter selects this item and resumes play.", "按回车键选择该物品并继续游戏。")
++		for i, ranura in enumerate(ranuras):
++			ident = ranura[0]
++			nombre = datos.arma(ident).get("nombre") or ident
++			if filtro not in _normalizar(nombre):
++				continue
++			texto = _texto("{n}, ranura {i}", "{n}, slot {i}", "{n}，栏位 {i}").format(n=nombre, i=i + 1)
++			if i == actual:
++				texto += ", " + _texto("seleccionado", "selected", "已选中")
++			ops.append(Opcion(texto, lambda i=i, ident=ident: self._elegir(i, ident), elegir))
++		self.poner_opciones(ops)
++		self.pos = 1 if consulta and len(ops) > 1 else 0
++		if self.app.pila and self.app.pila[-1] is self:
++			if len(ops) == 1:
++				self.decir(_texto("Sin resultados. Intro para buscar de nuevo.", "No matches. Press Enter to search again.", "没有匹配的物品。按回车键重新搜索。"))
++			else:
++				self.anunciar()
++
++	def _elegir(self, indice, ident):
++		# Nunca enviar el índice de una lista antigua a otro personaje o asiento.
++		juego = self.juego
++		if not self.app.pila or self.app.pila[-1] is not self:
++			return
++		if _en_control(juego) and self.puesto == self._puesto():
++			ranuras, _ = juego._ranuras_actuales()
++			if indice < len(ranuras) and ranuras[indice][0] == ident:
++				juego.acciones.append(f"arma:{indice + 1}")
++				self.cerrar()
++				self.pausa.cerrar()
++				return
++		self.cerrar()
++		self.pausa.decir(_texto("El inventario ha cambiado. Vuelve a abrirlo.", "Inventory changed. Reopen it to choose again.", "物品栏已更改，请重新打开。"))
++
++
++def opciones_locales(app, juego, pausa):
++	"""Las opciones se fijan al abrir la pausa y se vuelven a validar al elegirlas."""
++	inicial = _resumen(juego)
++	if not inicial:
++		return []
++	estado = _texto("Estado de mi soldado", "My soldier’s status", "我的角色状态")
++	inventario = _texto("Mi inventario", "My inventory", "我的物品栏")
++
++	def consultar():
++		actual = _resumen(juego)
++		if actual:
++			_estado(app, estado, actual)
++
++	def abrir():
++		if _en_control(juego) and juego._ranuras_actuales()[0]:
++			app.poner(InventarioLocal(app, juego, pausa, inventario))
++		else:
++			pausa.decir(_texto("No hay objetos disponibles ahora.", "No items are available right now.", "当前没有可用物品。"))
++
++	def volver():
++		actual = _resumen(juego)
++		if (actual.get("regreso") and not actual["original"] and actual["destino"] == inicial["destino"]
++				and trucos_locales.volver(juego.f.sim)):
++			pausa.cerrar()
++			return
++		pausa.decir(_texto("Ahora no puedes volver a tu soldado. La partida sigue en pausa.",
++						   "You cannot return to your soldier yet. The match is still paused.", "现在无法切回你的角色。游戏仍处于暂停状态。"))
++
++	ops = [Opcion(estado, consultar, _texto("Lee los datos de tu soldado original línea a línea.",
++										   "Read your original soldier’s status one line at a time.", "逐行听取初始角色的状态。"), clave="local.estado")]
++	if inicial["original"] and juego.yo.get("vivo"):
++		ops.append(Opcion(inventario, abrir, _texto("Busca y selecciona objetos de tu inventario actual.",
++													"Search and select items in your current inventory.", "查找并选择当前物品栏中的物品。"), clave="local.inventario"))
++	elif not inicial["original"] and inicial.get("regreso"):
++		ops.append(Opcion(_texto("Volver a mi soldado", "Return to my soldier", "切回我的角色"), volver,
++						  _texto("Vuelve directamente a tu personaje original si está disponible y reanuda la partida.",
++								 "Return directly to your original character if available and resume play.", "如果初始角色可用，切回该角色并继续游戏。"), clave="local.volver"))
++	return ops
+diff --git a/juego/nucleo/config.py b/juego/nucleo/config.py
+index 89c059d733dd952dee0fe80a2eaf84ab13b7d97d..aa89e9db7553d272d6c7bbe2c61e2eda7aeb792a 100644
+--- a/juego/nucleo/config.py
++++ b/juego/nucleo/config.py
+@@ -20,6 +20,8 @@
+ log = registro.log("config")
+ 
+ POR_DEFECTO: dict = {
++	"trucos_locales": {k: False for k in ("permanente", "invencible", "salud", "devolver", "contacto", "equipo", "municion", "fusion")},
++	"personajes_locales": {},
+ 	"general": {
+ 		"recursos_comprobados": "",       # 1.4.9: la versión cuyos recursos ya se compararon con su lista (juego/servicios/recursos.py)
+ 		"idioma": "auto",                 # «auto»: el de Windows si está traducido (cualquier español, en español); si no, inglés
+diff --git a/juego/nucleo/procesador.py b/juego/nucleo/procesador.py
+index 008adb95d730453fb7f1fa03690e93efc4e5e532..37cf96a559d50a8bc185ee0238449690cfa7edd3 100644
+--- a/juego/nucleo/procesador.py
++++ b/juego/nucleo/procesador.py
+@@ -52,7 +52,8 @@ def moderno(ins=None) -> bool:
+ 
+ 
+ def carpeta_antigua() -> str:
+-	return os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "lib_antiguo")
++	raiz = os.path.dirname(os.path.abspath(sys.executable))
++	return os.path.join(os.path.dirname(raiz) if getattr(sys, "frente_comunidad", False) else raiz, "lib_antiguo")
+ 
+ 
+ def _usar_antigua(usar: bool) -> None:
+diff --git a/juego/nucleo/rutas.py b/juego/nucleo/rutas.py
+index 27f07ff43c7c9da688ca9d39b86c144e2bb90f06..90d445a119b3eeae9667346784640adac1e57ce4 100644
+--- a/juego/nucleo/rutas.py
++++ b/juego/nucleo/rutas.py
+@@ -22,7 +22,10 @@ def data() -> Path:
+ 
+ 
+ def _sub(*partes: str, crear: bool = True) -> Path:
+-	p = data().joinpath(*partes)
++	raiz = data()
++	if getattr(sys, "frente_comunidad", False) and partes and partes[0] in ("logs", "temp", "partidas"):
++		raiz = base() / "local"
++	p = raiz.joinpath(*partes)
+ 	if crear:
+ 		p.mkdir(parents=True, exist_ok=True)
+ 	return p
+diff --git a/juego/red/fuente.py b/juego/red/fuente.py
+index 5d067c8e1a14d141c8d0ee69321ef33c155befa4..4eea3556d367679f91ac2e4d1389d491720244fb 100644
+--- a/juego/red/fuente.py
++++ b/juego/red/fuente.py
+@@ -87,7 +87,8 @@ def marcador(self) -> dict:
+ 		return self.sim.resumen_marcador()
+ 
+ 	def cerrar(self) -> None:
+-		pass
++		from ..simulacion.trucos_locales import guardar
++		guardar(self.sim)
+ 
+ 
+ class FuenteRemota:
+diff --git a/juego/simulacion/armas_sim.py b/juego/simulacion/armas_sim.py
+index faf9bccdd220f053e82d922e1177ec9c655385a9..e4d7756d08b06defed6f47e14dab0f90ed3f1808 100644
+--- a/juego/simulacion/armas_sim.py
++++ b/juego/simulacion/armas_sim.py
+@@ -60,7 +60,7 @@
+ from typing import TYPE_CHECKING
+ 
+ from ..mundo import geometria as geo
+-from . import balistica, blindaje, clima, datos, pistas, vehiculos_fisica
++from . import balistica, blindaje, clima, datos, equipo_local, pistas, vehiculos_fisica
+ from .entidades import Mina, Proyectil, Soldado, distancia
+ 
+ if TYPE_CHECKING:
+@@ -226,6 +226,7 @@ def paso_armas_soldado(sim: "Simulacion", s: Soldado, dt: float) -> None:
+ 		dueño.prox_disparo = sim.t + 1.0
+ 		marcar_enemigos(sim, s, 5.0, float(d.get("alcance", 600)), "prismaticos")
+ 		return
++	sin_gasto = equipo_local.conservar(sim, s, dueño, r)
+ 	if r.cargador <= 0:
+ 		if not recargar(sim, s):
+ 			sim.evento("sin_municion", para=s.id, arma=r.arma)
+@@ -233,7 +234,8 @@ def paso_armas_soldado(sim: "Simulacion", s: Soldado, dt: float) -> None:
+ 		return
+ 	if _recalentada(sim, s, dueño, d):
+ 		return
+-	r.cargador -= 1
++	if not sin_gasto:
++		r.cargador -= 1
+ 	dueño.prox_disparo = _siguiente_disparo(sim, dueño, d, dt)
+ 	if s.vehiculo is not None:
+ 		v = sim.vehiculos[s.vehiculo]
+@@ -737,6 +739,7 @@ def lanzar_granada_rapida(sim, s, destino=None) -> None:
+ 		return
+ 	for i, r in enumerate(s.ranuras):
+ 		if datos.generico(r.arma) == "granada":
++			sin_gasto = equipo_local.conservar(sim, s, s, r)
+ 			if r.cargador <= 0 and r.reserva <= 0:
+ 				sim.evento("sin_municion", para=s.id, arma=r.arma)
+ 				return
+@@ -745,10 +748,11 @@ def lanzar_granada_rapida(sim, s, destino=None) -> None:
+ 			if r.cargador <= 0:
+ 				r.reserva -= 1
+ 				r.cargador = 1
+-			r.cargador -= 1
+-			if r.reserva > 0:
+-				r.reserva -= 1
+-				r.cargador = 1
++			if not sin_gasto:
++				r.cargador -= 1
++				if r.reserva > 0:
++					r.reserva -= 1
++					r.cargador = 1
+ 			s.prox_disparo = sim.t + 1.0
+ 			sim.evento("disparo", quien=s.id, arma=r.arma, pos=list(s.ojos), equipo=s.equipo, rumbo=round(s.rumbo, 1))
+ 			_lanzar_granada(sim, s, r.arma, r.datos, destino)
+diff --git a/juego/simulacion/equipo_local.py b/juego/simulacion/equipo_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e9dbd7852f3d4e4791be1839677c2110a75c76b
+--- /dev/null
++++ b/juego/simulacion/equipo_local.py
+@@ -0,0 +1,156 @@
++"""Inventario opcional del cuerpo local. Nunca modifica las fichas ni los índices de clase."""
++from dataclasses import dataclass
++
++from . import datos, trucos_locales
++from .entidades import Ranura
++
++
++def _extras(s, permitidas=None):
++	"""Todas las variantes portátiles. Los modelos exclusivos de un puesto siguen en su vehículo."""
++	presentes = {r.arma for r in s.ranuras}
++	if permitidas is not None and permitidas <= presentes:
++		return
++	de_clase = {k for c in datos.clases().values() for fila in ("armas", "principales") for k in c.get(fila, ())}
++	de_puesto = {k for v in datos.vehiculos().values() for a in v.get("asientos", ()) for k in a.get("armas", ())}
++	tope = max(0, int(datos.clases().get(s.clase, {}).get("granadas", 2)) - 1)
++	for k, d in datos.armas().items():
++		if k in presentes or (permitidas is not None and k not in permitidas) or not isinstance(d, dict) or not d.get("modo"):
++			continue
++		base = datos.generico(k)
++		if k not in de_clase and base not in de_clase and (k in de_puesto or base in de_puesto or d.get("emplazada")):
++			continue
++		if base == "granada":
++			yield Ranura(k, 1, tope, tope=tope)
++		else:
++			yield Ranura(k, int(d.get("cargador", 0)), int(d.get("reserva", 0)))
++
++
++@dataclass
++class _Bolsa:
++	base: list
++	completa: list
++	seleccion: int
++	permitidas: frozenset | None
++
++
++def propias(s):
++	"""Ranuras originales del cuerpo actual, sin las añadidas por los trucos."""
++	bolsa = getattr(s, "_bolsa_local", None)
++	return bolsa.base if bolsa is not None and s.ranuras is bolsa.completa else s.ranuras
++
++
++def _preparar_bolsa(s, permitidas):
++	bolsa = getattr(s, "_bolsa_local", None)
++	base = propias(s)
++	if bolsa is None or base is not bolsa.base or bolsa.permitidas != permitidas:
++		anteriores = {}
++		elegida = s.ranura
++		if bolsa is not None and base is bolsa.base:
++			anteriores = {r.arma: r for r in bolsa.completa}
++		s.ranuras = base
++		extras = [anteriores.get(r.arma, r) for r in _extras(s, permitidas)]
++		if not extras:
++			vars(s).pop("_bolsa_local", None)
++			if s.arma_actual >= len(base):
++				s.arma_actual = 0
++				s.recargando_hasta = 0.0
++			return
++		completa = [*base, *extras]
++		seleccion = next((i for i, r in enumerate(completa) if r is elegida), 0)
++		bolsa = s._bolsa_local = _Bolsa(base, completa, seleccion, permitidas)
++	if s.ranuras is base:
++		s.ranuras = bolsa.completa
++		s.arma_actual = bolsa.seleccion
++
++
++def _puesto(sim, s):
++	if s.vehiculo is not None:
++		v = sim.vehiculos.get(s.vehiculo)
++		if v is not None and not v.destruido and 0 <= s.asiento < len(v.asientos):
++			a = v.asientos[s.asiento]
++			if a.ocupante == s.id and a.ranuras:
++				return a
++	return None
++
++
++def _devolver_puesto(s):
++	a = vars(s).pop("_puesto_local", None)
++	if a is not None:
++		filas, a.recargando_hasta = vars(a).pop("_reserva_local")
++		for r, cargador, reserva in filas:
++			r.cargador, r.reserva = cargador, reserva
++
++
++def reabastecido(v):
++	"""La reposición real del vehículo se conserva al dejar el asiento prestado."""
++	for a in v.asientos:
++		if "_reserva_local" in vars(a):
++			filas, tiempo = a._reserva_local
++			a._reserva_local = ([(r, carga, r.reserva) for r, carga, _ in filas], tiempo)
++
++
++def retirar(sim, s):
++	"""El bot recibe su lista de clase; al volver se recupera la misma bolsa, sin duplicarla."""
++	bolsa = getattr(s, "_bolsa_local", None)
++	if bolsa is not None and s.ranuras is bolsa.completa:
++		bolsa.seleccion = s.arma_actual
++		s.ranuras = bolsa.base
++		if s.arma_actual >= len(s.ranuras):
++			s.arma_actual = 0
++			s.recargando_hasta = 0.0
++	_devolver_puesto(s)
++	vars(s).pop("_relleno_local", None)
++
++
++def _llenar(r):
++	d = r.datos
++	if d.get("modo") not in ("herramienta", "observar", "cuerpo"):
++		r.cargador = max(r.cargador, int(d.get("cargador", 0)), int(r.de_un_uso))
++		r.reserva = max(r.reserva, r.maximo)
++
++
++def actualizar(sim, s):
++	"""Tras aparecer, tomar un kit, cambiar de puesto o retomar el cuerpo y antes de leer las acciones."""
++	if s.es_bot:
++		return
++	equipo = s.vivo and trucos_locales.activo(sim, s, "equipo")
++	permitidas = None
++	if s.vivo and not equipo and trucos_locales.activo(sim, s, "permanente"):
++		permitidas = frozenset(trucos_locales.coleccion(sim, s))
++		equipo = bool(permitidas)
++	infinita = s.vivo and trucos_locales.activo(sim, s, "municion")
++	if not equipo and not infinita:
++		if "_relleno_local" in vars(s) or "_bolsa_local" in vars(s):
++			retirar(sim, s)
++		return
++	bolsa = getattr(s, "_bolsa_local", None)
++	if equipo:
++		_preparar_bolsa(s, permitidas)
++	elif bolsa is not None and s.ranuras is bolsa.completa:
++		retirar(sim, s)
++	a = _puesto(sim, s) if infinita else None
++	if getattr(s, "_puesto_local", None) is not a:
++		_devolver_puesto(s)
++		if a is not None:
++			s._puesto_local = a
++			a._reserva_local = ([(r, r.cargador, r.reserva) for r in a.ranuras], a.recargando_hasta)
++			for r in a.ranuras:
++				_llenar(r)
++			a.recargando_hasta = 0.0
++	if not infinita:
++		vars(s).pop("_relleno_local", None)
++	elif getattr(s, "_relleno_local", None) is not s.ranuras:
++		for r in s.ranuras:
++			_llenar(r)
++		s.recargando_hasta = 0.0
++		s._relleno_local = s.ranuras
++
++
++def conservar(sim, s, dueño, r) -> bool:
++	"""Un uso no descuenta existencias solo en la ranura personal o en el puesto ocupado."""
++	if s.es_bot or not s.vivo or not trucos_locales.activo(sim, s, "municion"):
++		return False
++	if dueño is not s and dueño is not _puesto(sim, s):
++		return False
++	_llenar(r)
++	return True
+diff --git a/juego/simulacion/proteccion_local.py b/juego/simulacion/proteccion_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b254f39f159e3a326a313a77dae6563ca01380ca
+--- /dev/null
++++ b/juego/simulacion/proteccion_local.py
+@@ -0,0 +1,118 @@
++"""Protecciones de la persona local. La vinculación de partida y cuerpo se valida en trucos_locales."""
++import math
++
++from . import datos, heridas, trucos_locales
++
++# Una caída o la desaparición de un vehículo pueden conservar el último atacante,
++# pero no constituyen un nuevo ataque de esa persona.
++_SIN_DEVOLUCION = frozenset(("caida", "suicidio", "choque", "desangrado", "explosion_vehiculo", "devuelto", "contacto"))
++
++
++def mantener(sim, s):
++	if s.es_bot or not s.vivo:
++		return
++	salud = trucos_locales.activo(sim, s, "salud")
++	if salud or trucos_locales.activo(sim, s, "invencible"):
++		heridas.curar(sim, s)
++		s.vendando_hasta = 0.0
++		minimo = float(datos.clases().get(s.clase, {}).get("vida", 100)) if salud else 1.0
++		s.vida = max(minimo, s.vida)
++
++
++def evitar_muerte(sim, s):
++	"""Al desaparecer el vehículo de otra persona, el pasajero protegido sale sin retener su asiento."""
++	if not trucos_locales.activo(sim, s, "invencible"):
++		return False
++	mantener(sim, s)
++	v = sim.vehiculos.get(s.vehiculo)
++	if v is not None and v.destruido:
++		sim.bajar(s, forzado=True)
++	return True
++
++
++def _rival(sim, s, otro):
++	return (otro is not None and otro is not s and otro.es_bot and otro.vivo
++			and otro.equipo in ("A", "B") and otro.equipo != s.equipo
++			and sim.soldados.get(otro.id) is otro)
++
++
++def devolver(sim, s, atacante, cantidad, causa):
++	if (cantidad <= 0 or causa in _SIN_DEVOLUCION or not trucos_locales.activo(sim, s, "devolver")
++			or not _rival(sim, s, atacante)):
++		return False
++	sim._aplicar_daño(atacante, cantidad, s, "devuelto", s.pos)
++	return True
++
++
++def _piloto(sim, v):
++	if v.destruido or not v.asientos or sim.vehiculos.get(v.id) is not v or v.categoria == "fijo":
++		return None
++	s = sim.soldados.get(v.asientos[0].ocupante)
++	if s is not None and s.vivo and s.asiento == 0 and s.vehiculo == v.id:
++		return s
++	return None
++
++
++def interceptar_vehiculo(sim, v, atacante, cantidad, causa):
++	s = _piloto(sim, v)
++	return s is not None and (devolver(sim, s, atacante, cantidad, causa) or trucos_locales.activo(sim, s, "invencible"))
++
++
++def evitar_desgaste(sim, v):
++	# El desgaste por incendio se aplica en la física, sin pasar por dañar_vehiculo.
++	if v.en_llamas:
++		s = _piloto(sim, v)
++		if s is not None and trucos_locales.activo(sim, s, "invencible"):
++			v.en_llamas = False
++
++
++def evitar_destruccion(sim, v):
++	"""La física también puede solicitar la destrucción sin un evento de daño previo."""
++	s = _piloto(sim, v)
++	if s is None or not trucos_locales.activo(sim, s, "invencible"):
++		return False
++	v.vida = max(1.0, v.vida)
++	v.en_llamas = False
++	v.velocidad = 0.0
++	if v.categoria == "aire":
++		v.vz = 0.0
++		suelo, _ = sim.mapa.suelo(v.pos[0], v.pos[1], v.pos[2] + 1.0)
++		if v.pos[2] <= suelo + 1.2:
++			v.en_suelo = True
++			v.pos[2] = suelo
++			v.alabeo = v.cabeceo = 0.0
++	return True
++
++
++def _huella(sim, s):
++	if s.vehiculo is None:
++		return s.pos, 0.5
++	v = sim.vehiculos.get(s.vehiculo)
++	if v is not None and _piloto(sim, v) is s:
++		return v.pos, float(v.datos.get("radio", 2))
++	return None
++
++
++def contactos(sim):
++	"""Solo cuentan cuerpos en contacto, sin paredes, a la misma altura y con un conductor válido."""
++	for s in tuple(sim.soldados.values()):
++		if s.es_bot or not s.vivo or s.incapacitado or not trucos_locales.activo(sim, s, "contacto"):
++			continue
++		origen = _huella(sim, s)
++		if origen is None:
++			continue
++		a, radio = origen
++		for otro in tuple(sim.soldados.values()):
++			if sim.terminada or not s.vivo:
++				return
++			if not _rival(sim, s, otro):
++				continue
++			destino = _huella(sim, otro)
++			if destino is None:
++				continue
++			b, margen = destino
++			if abs(a[2] - b[2]) > 1.25 or math.dist(a, b) > radio + margen:
++				continue
++			if sim.mapa.cruza_pared(a[0], a[1], b[0], b[1], min(a[2], b[2]) + 0.5) is not None:
++				continue
++			sim.matar(otro, s, "contacto")
+diff --git a/juego/simulacion/simulacion.py b/juego/simulacion/simulacion.py
+index 3a2c65fcf3bba6aa8b05353169a03aa0c147ce36..556472176a56c47ad51fe7b3981563679d0e2032 100644
+--- a/juego/simulacion/simulacion.py
++++ b/juego/simulacion/simulacion.py
+@@ -21,7 +21,7 @@
+ from ..mundo.navegacion import Navegacion
+ from ..nucleo import registro
+ from ..nucleo.i18n import tr
+-from . import armas_sim, clima, datos, heridas, pistas, vehiculos_fisica
++from . import armas_sim, clima, datos, equipo_local, heridas, pistas, proteccion_local, trucos_locales, vehiculos_fisica
+ from .entidades import (ALTURA_PECHO, EstadoAsiento, Entrada, Kit, Ranura, Soldado, Vehiculo, distancia, ranuras_de_clase)
+ 
+ log = registro.log("simulacion")
+@@ -144,8 +144,12 @@ def añadir_soldado(self, nombre: str, equipo: str, es_bot: bool = True, clase:
+ 		return s
+ 
+ 	def quitar_soldado(self, sid: int) -> None:
+-		s = self.soldados.pop(sid, None)
+-		if s is not None and s.vehiculo is not None:
++		s = self.soldados.get(sid)
++		if s is None:
++			return
++		equipo_local.retirar(self, s)
++		del self.soldados[sid]
++		if s.vehiculo is not None:
+ 			v = self.vehiculos.get(s.vehiculo)
+ 			if v:
+ 				for a in v.asientos:
+@@ -320,6 +324,8 @@ def aparecer(self, s: Soldado, punto: str = "", clase: str = "", principal: str
+ 
+ 		s.recargando_hasta = 0.0
+ 		s.t_aparicion = self.t
++		trucos_locales.al_aparecer(self, s)
++		equipo_local.actualizar(self, s)
+ 		if elegido["id"].startswith("vehiculo"):
+ 			v = self.vehiculos.get(int(elegido["id"][8:]))
+ 			if v and v.libre() is not None:
+@@ -378,6 +384,7 @@ def paso(self, dt: float = PASO) -> None:
+ 			if not s.vivo:
+ 				continue
+ 			try:
++				proteccion_local.mantener(self, s)
+ 				if heridas.paso(self, s, dt):
+ 					continue                             # herido grave: no actúa
+ 				self._paso_soldado(s, dt)
+@@ -391,6 +398,7 @@ def paso(self, dt: float = PASO) -> None:
+ 				s.supresion = max(0.0, s.supresion - 0.3 * dt)
+ 		for v in list(self.vehiculos.values()):
+ 			try:
++				proteccion_local.evitar_desgaste(self, v)
+ 				vehiculos_fisica.paso(self, v, dt)
+ 			except Exception:
+ 				log.exception("Fallo en el paso de un vehículo")
+@@ -399,6 +407,8 @@ def paso(self, dt: float = PASO) -> None:
+ 		armas_sim.paso_minas(self)
+ 		if self.incendios and self.ticks % 15 == 0:
+ 			armas_sim.paso_incendios(self, 0.5)
++		proteccion_local.contactos(self)
++		trucos_locales.paso(self)
+ 		if self.ticks % 60 == 0:
+ 			self._reabastecer()
+ 			pistas.paso(self)
+@@ -452,6 +462,7 @@ def entrada(self, sid: int, e: Entrada) -> None:
+ 
+ 	# ------------------------------------------------------------------ soldado a pie
+ 	def _paso_soldado(self, s: Soldado, dt: float) -> None:
++		equipo_local.actualizar(self, s)
+ 		e = s.entrada
+ 		for a in e.acciones:
+ 			self._accion(s, a)
+@@ -461,6 +472,7 @@ def _paso_soldado(self, s: Soldado, dt: float) -> None:
+ 			v = self.vehiculos.get(s.vehiculo)
+ 			if v is None or v.destruido:
+ 				s.vehiculo = None
++				equipo_local.actualizar(self, s)
+ 			else:
+ 				s.pos = list(v.pos)
+ 				s.velocidad = abs(v.velocidad)
+@@ -723,15 +735,18 @@ def cambiar_soldado(self, s: Soldado, destino: int | None = None) -> bool:
+ 		if s.vivo and self.t - b.ultimo_daño < float(p.get("bloqueo_tras_daño_s", 2)) and not p.get("permitir_bajo_fuego", False):
+ 			self.evento("aviso", para=s.id, texto="cambio_bajo_fuego")
+ 			return False
++		equipo_local.retirar(self, s)
+ 		for campo in self.CAMPOS_CUERPO:
+ 			va, vb = getattr(s, campo), getattr(b, campo)
+ 			setattr(s, campo, vb)
+ 			setattr(b, campo, va)
++		trucos_locales.al_cambiar(self, s, b)
+ 		for quien in (s, b):
+ 			if quien.vehiculo is not None:
+ 				v = self.vehiculos.get(quien.vehiculo)
+ 				if v is not None and quien.asiento < len(v.asientos):
+ 					v.asientos[quien.asiento].ocupante = quien.id
++		equipo_local.actualizar(self, s)
+ 		s.entrada = Entrada()
+ 		b.entrada = Entrada()
+ 		s.__dict__["t_cambio"] = self.t
+@@ -788,6 +803,7 @@ def _intercambiar_asientos(self, v: Vehiculo, a: Soldado, b: Soldado) -> None:
+ 		v.asientos[ib].ocupante = a.id
+ 		a.asiento, b.asiento = ib, ia
+ 		for x in (a, b):
++			equipo_local.actualizar(self, x)
+ 			self.evento("asiento", quien=x.id, para=x.id, vehiculo=v.id, asiento=x.asiento, pos=list(v.pos))
+ 
+ 	def _destino_orden(self, dato: str):
+@@ -934,6 +950,7 @@ def _usar(self, s: Soldado) -> None:
+ 				s.clase = k.clase
+ 				s.ranuras = ranuras_de_clase(k.clase, "", self.nacion_de(s))
+ 				s.arma_actual = 0
++				equipo_local.actualizar(self, s)
+ 				k.clase = vieja
+ 				k.t = self.t
+ 				self.evento("kit", quien=s.id, para=s.id, clase=s.clase, pos=list(s.pos))
+@@ -946,6 +963,7 @@ def _subir(self, s: Soldado, v: Vehiculo, asiento: int) -> None:
+ 			pass
+ 		s.vehiculo = v.id
+ 		s.asiento = asiento
++		equipo_local.actualizar(self, s)
+ 		s.postura = "pie"
+ 		s.nadando = False
+ 		if v.equipo != s.equipo:
+@@ -960,6 +978,7 @@ def _subir(self, s: Soldado, v: Vehiculo, asiento: int) -> None:
+ 	def bajar(self, s: Soldado, forzado: bool = False) -> None:
+ 		v = self.vehiculos.get(s.vehiculo) if s.vehiculo is not None else None
+ 		s.vehiculo = None
++		equipo_local.actualizar(self, s)
+ 		if v is None:
+ 			return
+ 		for a in v.asientos:
+@@ -1007,6 +1026,7 @@ def _cambiar_asiento(self, s: Soldado, destino: int | None) -> None:
+ 				v.asientos[s.asiento].ocupante = None
+ 				v.asientos[i].ocupante = s.id
+ 				s.asiento = i
++				equipo_local.actualizar(self, s)
+ 				self.evento("asiento", quien=s.id, para=s.id, vehiculo=v.id, asiento=i, pos=list(v.pos))
+ 				if not s.es_bot and i != 0 and v.asientos[0].ocupante is None and v.categoria != "fijo":
+ 					self.evento("aviso", para=s.id, texto="nadie_conduce")    # 1.4.10: cómo hacer que conduzca un soldado
+@@ -1019,14 +1039,21 @@ def dañar_soldado(self, s: Soldado, cantidad: float, atacante: Soldado | None,
+ 			return
+ 		if atacante is not None and atacante.equipo == s.equipo and atacante.id != s.id and not self.opciones.get("fuego_amigo"):
+ 			return
+-		if not s.es_bot:
+-			cantidad *= float(self.opciones.get("daño_jugador", 1.0))
+ 		if s.vehiculo is not None and arma not in ("caida", "suicidio", "vehiculo"):
+ 			v = self.vehiculos.get(s.vehiculo)
+ 			if v is not None:
+ 				asiento = v.datos.get("asientos", [])[s.asiento] if s.asiento < len(v.datos.get("asientos", [])) else {}
+ 				if asiento.get("protegido"):
+ 					return
++		if proteccion_local.devolver(self, s, atacante, cantidad, arma) or trucos_locales.activo(self, s, "invencible"):
++			return
++		if not s.es_bot:
++			cantidad *= float(self.opciones.get("daño_jugador", 1.0))
++		cantidad = trucos_locales.absorber(self, s, cantidad)
++		self._aplicar_daño(s, cantidad, atacante, arma, desde)
++
++	def _aplicar_daño(self, s: Soldado, cantidad: float, atacante: Soldado | None, arma: str, desde) -> None:
++		"""Resuelve un daño ya aceptado. El reflejo entra aquí una sola vez, sin volver a evaluarse."""
+ 		s.vida -= cantidad
+ 		s.ultimo_daño = self.t
+ 		if desde is not None:
+@@ -1051,9 +1078,10 @@ def dañar_soldado(self, s: Soldado, cantidad: float, atacante: Soldado | None,
+ 
+ 
+ 	def matar(self, s: Soldado, atacante: Soldado | None, arma: str) -> None:
+-		if not s.vivo:
++		if not s.vivo or proteccion_local.evitar_muerte(self, s):
+ 			return
+ 		heridas.soltar(self, s)
++		equipo_local.retirar(self, s)
+ 		s.vivo = False
+ 		s.vida = 0
+ 		s.sangrado = 0.0
+@@ -1095,6 +1123,8 @@ def dañar_vehiculo(self, v: Vehiculo, cantidad: float, atacante: Soldado | None
+ 			return
+ 		if atacante is not None and v.equipo == atacante.equipo and v.ocupantes() and not self.opciones.get("fuego_amigo") and arma != "choque":
+ 			return
++		if proteccion_local.interceptar_vehiculo(self, v, atacante, cantidad, arma):
++			return
+ 		v.vida -= cantidad
+ 		if atacante is not None:
+ 			v.ultimo_atacante = atacante.id
+@@ -1110,7 +1140,7 @@ def dañar_vehiculo(self, v: Vehiculo, cantidad: float, atacante: Soldado | None
+ 			self.destruir_vehiculo(v, atacante)
+ 
+ 	def destruir_vehiculo(self, v: Vehiculo, atacante: Soldado | None = None) -> None:
+-		if v.destruido:
++		if v.destruido or proteccion_local.evitar_destruccion(self, v):
+ 			return
+ 		v.destruido = True
+ 		v.vida = 0
+@@ -1181,6 +1211,7 @@ def _reabastecer(self) -> None:
+ 				if math.hypot(v.pos[0] - x, v.pos[1] - y) < r * 1.5:
+ 					v.vida = min(v.vida_max, v.vida + v.vida_max * 0.04)
+ 					vehiculos_fisica.reabastecer(v)
++					equipo_local.reabastecido(v)
+ 
+ 	# ------------------------------------------------------------------ percepción
+ 	def _percepcion(self) -> None:
+diff --git a/juego/simulacion/trucos_locales.py b/juego/simulacion/trucos_locales.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..befd51589c7ed86d82c69a9bb9e2602c7bbc341d
+--- /dev/null
++++ b/juego/simulacion/trucos_locales.py
+@@ -0,0 +1,201 @@
++"""Perfil opcional vinculado al cuerpo original de una sola partida local."""
++from __future__ import annotations
++
++from dataclasses import dataclass, field
++from math import isfinite
++from unicodedata import normalize
++
++CLAVES = frozenset(("permanente", "invencible", "salud", "devolver", "contacto", "equipo", "municion", "fusion"))
++TOPE = 100
++
++
++@dataclass
++class _Perfil:
++	jugador: object
++	cuerpo: object
++	opciones: frozenset
++	cfg: object
++	clave: str
++	nombre: str
++	datos: dict = field(default_factory=dict)
++	ultimo_equipo: object = None
++	ultimo_puntaje: int = 0
++	iniciado: bool = False
++	pendiente: bool = False
++	proximo: float = 0.0
++	ultimo: str = ""
++
++
++def _positivo(x):
++	return x if type(x) is int and x > 0 else 0
++
++
++def _original(sim, p):
++	return p.cuerpo is p.jugador and sim.soldados.get(p.jugador.id) is p.jugador and not p.jugador.es_bot
++
++
++def activo(sim, soldado, clave):
++	p = getattr(sim, "_trucos_locales", None)
++	return bool(p and p.jugador is soldado and clave in p.opciones and _original(sim, p))
++
++
++def vincular(sim, soldado, opciones, cfg=None):
++	"""Sólo desde iniciar_local. Nunca se aceptan intenciones de la red ni opciones del mapa."""
++	if (not isinstance(opciones, dict) or soldado.es_bot or sim.soldados.get(soldado.id) is not soldado
++			or getattr(sim, "_trucos_locales", None) is not None
++			or any(not otro.es_bot and otro is not soldado for otro in sim.soldados.values())):
++		return False
++	activas = frozenset(k for k in CLAVES if opciones.get(k) is True)
++	if not activas:
++		return False
++	nombre = soldado.nombre.strip() or "Soldado"
++	clave = normalize("NFC", nombre).casefold()
++	p = _Perfil(soldado, soldado, activas, cfg, clave, nombre)
++	sim._trucos_locales = p
++	perfiles = cfg.obtener("personajes_locales", {}) if cfg is not None else {}
++	d = perfiles.get(clave) if isinstance(perfiles, dict) else None
++	if not isinstance(d, dict) or d.get("version") != 1:
++		d = {}
++	armas = d.get("equipo")
++	p.datos = {"version": 1, "nombre": nombre, "partidas": _positivo(d.get("partidas")),
++			   "puntos": _positivo(d.get("puntos")), "blindaje": _positivo(d.get("blindaje")),
++			   "equipo": sorted({v for v in armas if isinstance(v, str) and v}) if isinstance(armas, list) else [],
++			   "seleccion": d.get("seleccion") if isinstance(d.get("seleccion"), str) else ""}
++	p.ultimo_puntaje = soldado.puntos
++	# El juego base no lleva armadura personal. La pieza local da sólo protección,
++	# sin convertir la vida en un número infinito ni cambiar datos de vehículos.
++	if "fusion" in activas:
++		p.datos["blindaje"] = max(TOPE, p.datos["blindaje"])
++		p.pendiente = True
++	p.datos["infinito"] = p.datos["blindaje"] >= TOPE
++	if soldado.vivo:
++		al_aparecer(sim, soldado)
++		from . import equipo_local
++		equipo_local.actualizar(sim, soldado)
++	guardar(sim)
++	return True
++
++
++def coleccion(sim, s):
++	if not activo(sim, s, "permanente"):
++		return frozenset()
++	return frozenset(sim._trucos_locales.datos["equipo"])
++
++
++def _registrar(p, s):
++	# Sólo se archivan las piezas conseguidas de verdad. El regalo de «todo»
++	# se puede desactivar sin que el archivo del personaje vuelva a concederlo.
++	from .equipo_local import propias
++	filas = propias(s)
++	if filas is p.ultimo_equipo:
++		return
++	p.ultimo_equipo = filas
++	ids = set(p.datos["equipo"])
++	ids.update(r.arma for r in filas)
++	if len(ids) > len(p.datos["equipo"]):
++		p.datos["equipo"] = sorted(ids)
++		p.pendiente = True
++
++
++def al_aparecer(sim, s):
++	if not activo(sim, s, "permanente"):
++		return
++	p = sim._trucos_locales
++	if not p.iniciado:
++		p.datos["partidas"] += 1
++		p.iniciado = True
++		p.pendiente = True
++	_registrar(p, s)
++	p.ultimo = p.datos["seleccion"]
++
++
++def al_cambiar(sim, s, b):
++	"""El juego intercambia campos de cuerpo, conservando los objetos que reciben las órdenes."""
++	p = getattr(sim, "_trucos_locales", None)
++	if not p or p.jugador is not s:
++		return
++	if p.cuerpo is s:
++		p.cuerpo = b
++	elif p.cuerpo is b:
++		p.cuerpo = s
++	p.ultimo_puntaje = s.puntos
++	if _original(sim, p) and s.vivo:
++		al_aparecer(sim, s)
++
++
++def resumen(sim):
++	p = getattr(sim, "_trucos_locales", None)
++	if not p:
++		return {}
++	propietario = _original(sim, p)
++	regreso = (not propietario and sim.soldados.get(p.jugador.id) is p.jugador
++			   and any(s is p.cuerpo for s in sim.companeros_cambiables(p.jugador)))
++	return {"nombre": p.nombre, "original": propietario, "destino": p.cuerpo.id, "regreso": regreso,
++			"blindaje": p.datos["blindaje"] if "fusion" in p.opciones else 0,
++			"infinito": "fusion" in p.opciones and p.datos["infinito"],
++			"partidas": p.datos["partidas"], "puntos": p.datos["puntos"],
++			**{k: k in p.opciones for k in ("equipo", "permanente", "municion")}}
++
++
++def volver(sim):
++	if not resumen(sim).get("regreso"):
++		return False
++	p = sim._trucos_locales
++	return bool(sim.cambiar_soldado(p.jugador, p.cuerpo.id) and _original(sim, p))
++
++
++def absorber(sim, s, cantidad):
++	if cantidad <= 0 or not activo(sim, s, "fusion"):
++		return cantidad
++	d = sim._trucos_locales.datos
++	if not d["infinito"] or not isfinite(cantidad):
++		return cantidad
++	return cantidad * 0.2
++
++
++def _anotar(sim, p):
++	s = p.jugador
++	if "permanente" not in p.opciones or not _original(sim, p):
++		return
++	ganados = s.puntos - p.ultimo_puntaje
++	p.ultimo_puntaje = s.puntos
++	if ganados > 0:
++		p.datos["puntos"] += ganados
++		p.pendiente = True
++	if not s.vivo:
++		return
++	_registrar(p, s)
++	if p.ultimo:
++		elegida, p.ultimo = p.ultimo, ""
++		for i, r in enumerate(s.ranuras):
++			if r.arma == elegida:
++				s.arma_actual = i
++				break
++	r = s.ranura
++	if r is not None and r.arma != p.datos["seleccion"]:
++		p.datos["seleccion"] = r.arma
++		p.pendiente = True
++
++
++def guardar(sim):
++	p = getattr(sim, "_trucos_locales", None)
++	if not p or p.cfg is None:
++		return
++	_anotar(sim, p)
++	if not p.pendiente:
++		return
++	perfiles = p.cfg.obtener("personajes_locales", {})
++	if not isinstance(perfiles, dict):
++		perfiles = {}
++	perfiles[p.clave] = dict(p.datos)
++	p.cfg.poner("personajes_locales", perfiles, guardar=False)
++	p.pendiente = not p.cfg.guardar()
++	p.proximo = sim.t + 30
++
++
++def paso(sim):
++	p = getattr(sim, "_trucos_locales", None)
++	if p:
++		_anotar(sim, p)
++		if p.pendiente and (sim.terminada or sim.t >= p.proximo):
++			guardar(sim)
+diff --git a/main.py b/main.py
+index 920a756860298ea21a839e188f10613f94334f08..9edaff919fbdc81c7fa5accf7b8b2f1c436656ab 100644
+--- a/main.py
++++ b/main.py
+@@ -84,7 +84,7 @@ def main() -> int:
+ 		procesador.avisar_incompatible(log)
+ 		return 1
+ 	log.info("Procesador: %s", procesador.resumen())
+-	if getattr(sys, "frozen", False):                   # desde el código fuente no se borra ni se coloca nada
++	if getattr(sys, "frozen", False) and not getattr(sys, "frente_comunidad", False):
+ 		_esperar_al_anterior(log)                          # 1.4.10: reiniciado tras completar la actualización
+ 		try:
+ 			from juego.nucleo import retirados          # 1.4.9: tomas que una versión quitó y la actualización no borra
+@@ -152,7 +152,8 @@ def tras_arrancar():
+ 		except Exception:
+ 			log.warning("No se pudieron comprobar los recursos", exc_info=True)
+ 
+-	threading.Thread(target=tras_arrancar, daemon=True, name="confirmar-arranque").start()
++	if not getattr(sys, "frente_comunidad", False):
++		threading.Thread(target=tras_arrancar, daemon=True, name="confirmar-arranque").start()
+ 	if app.cfg.obtener("general.comprobar_actualizaciones", True) and "--sin-actualizar" not in sys.argv:
+ 		try:
+ 			buscar_actualizaciones(app, manual=False)
+diff --git a/pruebas/test_equipo_local.py b/pruebas/test_equipo_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..cd9b7788cf3765abd0232be345ce1758a4c75009
+--- /dev/null
++++ b/pruebas/test_equipo_local.py
+@@ -0,0 +1,205 @@
++"""Sólo en una partida local y en el cuerpo original. Datos reales y movimientos de inventario."""
++from copy import deepcopy
++
++from juego.simulacion import armas_sim, datos, equipo_local, trucos_locales, vehiculos_fisica
++from juego.simulacion.entidades import Entrada, Kit, ranuras_de_clase
++
++
++def _local(sim, **opciones):
++	s = sim.añadir_soldado("Local", "A", False)
++	assert trucos_locales.vincular(sim, s, opciones)
++	assert sim.aparecer(s, "base")
++	return s
++
++
++def _cuentas(r):
++	return r.cargador, r.reserva
++
++
++def test_equipo_a_pie_conserva_indices_catalogo_y_variantes(sim_valle):
++	sim = sim_valle
++	antes = deepcopy(datos.armas())
++	s = _local(sim, equipo=True, permanente=True)
++	nativas = ranuras_de_clase(s.clase, s.principal, sim.nacion_de(s))
++	ids = [r.arma for r in s.ranuras]
++	assert s.ranuras[:len(nativas)] == nativas == equipo_local.propias(s)
++	assert set(trucos_locales.coleccion(sim, s)) == {r.arma for r in nativas}
++	assert len(ids) == len(set(ids))
++	for clase in datos.clases():
++		for nacion in ("", *datos.naciones()):
++			assert set(datos.principales(clase, nacion)) <= set(ids)
++			assert set(datos.armas_de_clase(clase, nacion)) <= set(ids)
++	assert all(r.datos is datos.arma(r.arma) for r in s.ranuras)
++	assert antes == datos.armas()
++	# El selector no se limita a los números del teclado y vuelve desde el último al primero.
++	sim._accion(s, f"arma:{len(ids)}")
++	assert s.ranura.arma == ids[-1]
++	lista = s.ranuras
++	equipo_local.actualizar(sim, s)
++	assert s.ranuras is lista and s.arma_actual == len(ids) - 1
++	sim._accion(s, "arma_sig")
++	assert s.arma_actual == 0 and datos.armas() == antes
++
++
++def test_solo_municion_no_desbloquea_y_conserva_los_dos_contadores(sim_valle):
++	sim = sim_valle
++	s = _local(sim, municion=True)
++	assert s.ranuras == ranuras_de_clase(s.clase, s.principal, sim.nacion_de(s))
++	r = s.ranura
++	antes = _cuentas(r)
++	sim.entrada(s.id, Entrada(disparo=True))
++	sim.paso()
++	assert s.prox_disparo > sim.t and _cuentas(r) == antes
++	assert not s.recargando_hasta
++	unidad = next(x for x in s.ranuras if datos.generico(x.arma) == "granada")
++	antes = _cuentas(unidad)
++	sim.t = s.prox_disparo + 1
++	sim._accion(s, "granada")
++	assert s.prox_disparo > sim.t and _cuentas(unidad) == antes
++	sim.t = s.prox_disparo + 1
++	s.arma_actual = s.ranuras.index(unidad)
++	armas_sim.paso_armas_soldado(sim, s, 1 / 30)
++	assert s.prox_disparo > sim.t and _cuentas(unidad) == antes
++	k = Kit(801, s.clase, list(s.pos), sim.t)
++	sim.kits[k.id] = k
++	sim._recoger_municion(s)
++	assert k.id in sim.kits and all(x.llena for x in s.ranuras)
++
++
++def test_equipo_sin_reserva_infinita_respeta_gasto_y_reposicion(sim_valle):
++	sim = sim_valle
++	s = _local(sim, equipo=True)
++	r = s.ranura
++	antes = _cuentas(r)
++	sim.entrada(s.id, Entrada(disparo=True))
++	sim.paso()
++	assert _cuentas(r) == (antes[0] - 1, antes[1])
++	extra = next(x for x in s.ranuras[len(equipo_local.propias(s)):] if x.maximo and not x.de_un_uso)
++	extra.reserva -= 1
++	equipo_local.actualizar(sim, s)
++	assert extra.reserva == extra.maximo - 1
++	k = Kit(802, s.clase, list(s.pos), sim.t)
++	sim.kits[k.id] = k
++	sim._recoger_municion(s)
++	assert k.id not in sim.kits and extra.llena
++
++
++def test_puesto_propio_no_presta_recursos_a_otros_y_respeta_la_reposicion(sim_valle):
++	sim = sim_valle
++	s = _local(sim, equipo=True, municion=True)
++	v = next(v for v in sim.vehiculos.values() if any(a.ranuras for a in v.asientos) and len(v.asientos) > 1)
++	indice = next(i for i, a in enumerate(v.asientos) if a.ranuras)
++	a = v.asientos[indice]
++	r = a.ranura
++	r.cargador = r.reserva = 0
++	otras = deepcopy([x.ranuras for x in v.asientos if x is not a])
++	sim._subir(s, v, indice)
++	assert a.ranura is r and r.cargador > 0 and r.llena
++	antes = _cuentas(r)
++	s.entrada.disparo = True
++	armas_sim.paso_armas_soldado(sim, s, 1 / 30)
++	assert a.prox_disparo > sim.t and _cuentas(r) == antes
++	assert [x.ranuras for x in v.asientos if x is not a] == otras
++	sim._cambiar_asiento(s, (indice + 1) % len(v.asientos))
++	assert _cuentas(r) == (0, 0)
++	sim._cambiar_asiento(s, indice)
++	vehiculos_fisica.reabastecer(v)
++	equipo_local.reabastecido(v)
++	sim.bajar(s)
++	assert _cuentas(r) == (0, r.maximo)
++
++
++def test_permanente_solo_suma_equipo_ganado_tras_cambiar_de_clase(sim_valle):
++	sim = sim_valle
++	s = _local(sim, permanente=True)
++	assert s.ranuras is equipo_local.propias(s)
++	previas = {r.arma for r in s.ranuras}
++	sim.vehiculos.clear()
++	k = Kit(803, "medico", list(s.pos), sim.t)
++	sim.kits[k.id] = k
++	sim._usar(s)
++	assert s.clase == "medico"
++	nativas = ranuras_de_clase(s.clase, "", sim.nacion_de(s))
++	assert equipo_local.propias(s) == nativas
++	esperadas = previas | {r.arma for r in nativas}
++	assert {r.arma for r in s.ranuras} == esperadas
++	trucos_locales.paso(sim)
++	assert trucos_locales.coleccion(sim, s) == esperadas
++	equipo_local.actualizar(sim, s)
++	assert len(s.ranuras) == len(esperadas)
++
++
++def test_cambiar_de_cuerpo_suspende_la_bolsa_y_respeta_el_gasto(sim_valle):
++	sim = sim_valle
++	s = _local(sim, equipo=True)
++	b = sim.añadir_soldado("Bot", "A", True)
++	assert sim.aparecer(b, "base")
++	s.escuadra = b.escuadra = 1
++	nativas, ajenas, completa = equipo_local.propias(s), b.ranuras, s.ranuras
++	s.arma_actual = next(i for i, x in enumerate(completa) if i >= len(nativas) and x.maximo)
++	elegida = s.ranura
++	elegida.reserva -= 1
++	assert sim.cambiar_soldado(s, b.id)
++	assert s.ranuras is ajenas and b.ranuras is nativas
++	assert not trucos_locales.activo(sim, s, "equipo")
++	sim.t += 120
++	assert sim.cambiar_soldado(s, b.id)
++	assert s.ranuras is completa and s.ranura is elegida
++	assert elegida.reserva == elegida.maximo - 1
++
++
++def test_sin_vinculo_local_no_cambia_el_equipo_de_nadie(sim_valle):
++	sim = sim_valle
++	s = sim.añadir_soldado("Uno", "A", False)
++	b = sim.añadir_soldado("Dos", "A", False)
++	assert not trucos_locales.vincular(sim, s, {"equipo": True, "municion": True})
++	for quien in (s, b):
++		assert sim.aparecer(quien, "base")
++		nativas = ranuras_de_clase(quien.clase, "", sim.nacion_de(quien))
++		assert quien.ranuras == nativas
++		quien.ranura.reserva = 0
++		equipo_local.actualizar(sim, quien)
++		assert quien.ranura.reserva == 0
++
++
++def test_registro_ampliado_separa_los_puestos_y_conserva_las_propiedades(sim_valle, monkeypatch):
++	sim = sim_valle
++	s = sim.añadir_soldado("Local", "A", False)
++	assert sim.aparecer(s, "base")
++	base = s.ranura.arma
++	antes = list(s.ranuras)
++	ficha = dict(datos.arma(base), base=base, nombre="Variante local de prueba", variante_de_prueba=True)
++	monkeypatch.setitem(datos.armas(), "local_prueba", ficha)
++	monkeypatch.setitem(datos.armas(), "puesto_prueba", {"modo": "observar"})
++	monkeypatch.setitem(datos.armas(), "variante_puesto_prueba", {"modo": "observar", "base": "puesto_prueba"})
++	monkeypatch.setitem(datos.vehiculos(), "veh_prueba", {"asientos": [{"armas": ["puesto_prueba"]}]})
++	s.arma_actual = 1
++	assert trucos_locales.vincular(sim, s, {"equipo": True, "municion": True})
++	ids = [r.arma for r in s.ranuras]
++	assert s.ranuras[:len(antes)] == antes and s.arma_actual == 1
++	assert ids.count("local_prueba") == 1 and s.ranuras[ids.index("local_prueba")].datos is ficha
++	assert "puesto_prueba" not in ids and "variante_puesto_prueba" not in ids
++	assert datos.arma("local_prueba")["variante_de_prueba"]
++
++
++def test_coleccion_previa_no_inventa_ids_y_recupera_la_seleccion(sim_valle):
++	sim = sim_valle
++	s = sim.añadir_soldado("Local", "A", False)
++	assert sim.aparecer(s, "base")
++	nativas = [r.arma for r in s.ranuras]
++	extra = next(equipo_local._extras(s)).arma
++
++	class Config:
++		def obtener(self, k, defecto):
++			return {"local": {"version": 1, "equipo": [extra, "ausente", extra], "seleccion": extra}}
++
++		def poner(self, *args, **kwargs):
++			pass
++
++		def guardar(self):
++			return True
++
++	assert trucos_locales.vincular(sim, s, {"permanente": True}, Config())
++	trucos_locales.paso(sim)
++	assert [r.arma for r in s.ranuras] == nativas + [extra]
++	assert s.ranura.arma == extra
+diff --git a/pruebas/test_menu_trucos.py b/pruebas/test_menu_trucos.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8bc0a270a0ab9ff2741ab31777004f7742615016
+--- /dev/null
++++ b/pruebas/test_menu_trucos.py
+@@ -0,0 +1,96 @@
++"""Recorrido de los trucos locales con el teclado y la voz de la aplicación."""
++from __future__ import annotations
++
++import pygame
++import pytest
++
++from juego.interfaz.menu_trucos import MenuTrucosLocales
++from juego.interfaz.pantallas import MenuPrincipal
++from juego.nucleo import i18n
++from juego.nucleo.config import Config
++
++CLAVES = ("permanente", "invencible", "salud", "devolver", "contacto", "equipo", "municion", "fusion")
++
++
++def _tecla(app, tecla):
++	app.paso(1 / 60, [pygame.event.Event(tipo, key=tecla, mod=0, unicode="", scancode=0)
++					  for tipo in (pygame.KEYDOWN, pygame.KEYUP)])
++	return app.voz.registro[-1]
++
++
++def _principal(app):
++	menu = MenuPrincipal(app)
++	app.poner(menu)
++	destino, = (i for i, opcion in enumerate(menu.opciones) if opcion.clave == "trucos_locales")
++	for _ in range(destino):
++		_tecla(app, pygame.K_DOWN)
++	return menu
++
++
++@pytest.mark.parametrize(("idioma", "titulo", "perfil", "compañero", "protagonista", "fusion", "salud", "volver"), [
++	("es", "Trucos sin conexión", "perfiles en línea", "compañero", "Protagonista permanente", "Fusión de armadura", "salud", "Volver"),
++	("en", "Offline cheats", "online matches and profiles", "squadmate", "Persistent character", "Armour fusion", "health", "Back"),
++	("zh", "离线作弊", "在线个人资料", "队友", "保留主角", "护甲融合", "生命值", "返回"),
++])
++def test_menu_hablado_y_ayuda(app_robot, monkeypatch, idioma, titulo, perfil, compañero, protagonista, fusion, salud, volver):
++	app = app_robot
++	# También se restaura la elección automática del idioma al terminar la prueba.
++	monkeypatch.setattr(i18n, "_estado", i18n._estado.copy())
++	assert i18n.cargar(idioma) == idioma
++	app.cfg.poner("general.nombre_jugador", "Álex 李", guardar=False)
++	principal = _principal(app)
++	assert titulo in app.voz.registro[-1]
++	assert perfil in _tecla(app, pygame.K_F1)
++	entrada = _tecla(app, pygame.K_RETURN)
++	assert isinstance(app.pila[-1], MenuTrucosLocales)
++	assert titulo in entrada and compañero in entrada and protagonista in entrada
++	assert i18n.tr("desactivado") in entrada
++	assert "Álex 李" in _tecla(app, pygame.K_F1)
++	assert volver in _tecla(app, pygame.K_END)
++	assert fusion in _tecla(app, pygame.K_UP)
++	ayuda = _tecla(app, pygame.K_F1)
++	assert "100" in ayuda and salud in ayuda.lower()
++	assert fusion in _tecla(app, pygame.K_RIGHT)
++	assert i18n.tr("activado") in app.voz.registro[-1]
++	assert app.cfg.obtener("trucos_locales.fusion") is True
++	assert app.cfg.obtener("trucos_locales.permanente") is False
++	assert titulo in _tecla(app, pygame.K_ESCAPE)
++	assert app.pila[-1] is principal
++	_tecla(app, pygame.K_RETURN)
++	_tecla(app, pygame.K_END)
++	_tecla(app, pygame.K_RETURN)
++	assert app.pila[-1] is principal
++
++
++def test_cada_casilla_se_guarda_por_separado_y_respeta_el_perfil(app_robot):
++	app = app_robot
++	perfil = app.cfg.obtener("perfil")
++	nombre = app.cfg.obtener("general.nombre_jugador")
++	assert all(app.cfg.obtener("trucos_locales." + clave) is False for clave in CLAVES)
++	_principal(app)
++	_tecla(app, pygame.K_RETURN)
++	menu = app.pila[-1]
++	assert [o.clave for o in menu.opciones if o.casilla] == ["trucos_locales." + c for c in CLAVES]
++	for i, clave in enumerate(CLAVES):
++		opcion = menu.opciones[menu.pos]
++		assert opcion.clave == "trucos_locales." + clave
++		assert opcion.ayuda and _tecla(app, pygame.K_F1) == opcion.ayuda
++		assert not opcion.casilla()
++		assert opcion.texto_completo() in app.voz.registro[-2]
++		anuncio = _tecla(app, pygame.K_RETURN)
++		assert opcion.casilla() and opcion.texto_completo() in anuncio
++		assert [app.cfg.obtener("trucos_locales." + c) for c in CLAVES] == [j <= i for j in range(len(CLAVES))]
++		_tecla(app, pygame.K_DOWN)
++	_tecla(app, pygame.K_ESCAPE)
++	recargada = Config(app.cfg.ruta)
++	assert all(recargada.obtener("trucos_locales." + c) is True for c in CLAVES)
++	assert recargada.obtener("perfil") == perfil
++	assert recargada.obtener("general.nombre_jugador") == nombre
++	_tecla(app, pygame.K_RETURN)
++	_tecla(app, pygame.K_SPACE)
++	_tecla(app, pygame.K_END)
++	_tecla(app, pygame.K_UP)
++	_tecla(app, pygame.K_LEFT)
++	final = Config(app.cfg.ruta)
++	for c in CLAVES:
++		assert final.obtener("trucos_locales." + c) is (c not in {"permanente", "fusion"})
+diff --git a/pruebas/test_pausa_local.py b/pruebas/test_pausa_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd9c98a1c7bebfce4a8d2b43a4644104740aaf9e
+--- /dev/null
++++ b/pruebas/test_pausa_local.py
+@@ -0,0 +1,148 @@
++"""Pausa hablada, filtros del inventario y regreso a un cuerpo concreto."""
++from types import SimpleNamespace
++
++import pygame
++import pytest
++
++from juego.interfaz.menus import Dialogo, EntradaTexto, Pantalla
++from juego.interfaz.pantallas_partida import menu_pausa
++from juego.interfaz.pausa_local import InventarioLocal
++from juego.nucleo import i18n
++from juego.simulacion import trucos_locales
++
++
++def _tecla(app, k):
++	app.paso(1 / 60, [pygame.event.Event(tipo, key=k, mod=0, scancode=0, unicode="")
++					  for tipo in (pygame.KEYDOWN, pygame.KEYUP)])
++	return app.voz.registro[-1]
++
++
++def _elegir(app, clave):
++	menu = app.pila[-1]
++	i, = (i for i, op in enumerate(menu.opciones) if op.clave == clave)
++	menu.mover(i)
++	assert menu.opciones[i].ayuda and _tecla(app, pygame.K_F1) == menu.opciones[i].ayuda
++	return _tecla(app, pygame.K_RETURN)
++
++
++def _juego(app, sim):
++	# Una pantalla quieta permite comprobar exactamente qué se enviará en el siguiente fotograma.
++	j = Pantalla(app)
++	j.f = SimpleNamespace(sim=sim, en_red=False)
++	j.yo = {"vivo": True, "ranuras": [["Caja"], ["Ficha"], ["Rótulo"], ["印章"]]}
++	j._ranuras_actuales = lambda: (j.yo["ranuras"], 1)
++	j.acciones = []
++	app.poner(j)
++	return j
++
++
++def _soldado(sim, bot=False):
++	s = sim.añadir_soldado("Leo" if bot else "Álex 李", "A", bot)
++	assert sim.aparecer(s, "base")
++	s.escuadra = 1
++	return s
++
++
++def _con_perfil(app, sim):
++	s = _soldado(sim)
++	assert trucos_locales.vincular(sim, s, {"permanente": True, "fusion": True})
++	return _juego(app, sim), s
++
++
++def test_sin_perfil_o_en_red_no_se_consulta_al_personaje(app_robot, sim_valle, monkeypatch):
++	app, sim = app_robot, sim_valle
++	j = _juego(app, sim)
++	monkeypatch.setattr(trucos_locales, "resumen", lambda s: pytest.fail("consulta ajena a la partida local"))
++	menu_pausa(app, j)
++	normal = [o.texto for o in app.pila[-1].opciones]
++	assert normal[-1] == i18n.tr("Abandonar la partida")
++	_tecla(app, pygame.K_ESCAPE)
++	assert trucos_locales.vincular(sim, _soldado(sim), {"salud": True})
++	j.f.en_red = True
++	menu_pausa(app, j)
++	assert [o.texto for o in app.pila[-1].opciones] == normal
++
++
++@pytest.mark.parametrize(("idioma", "titulo", "infinita", "buscar"), [
++	("es", "Estado de mi soldado", "infinita", "Buscar por nombre"),
++	("en", "My soldier’s status", "infinite", "Search by name"),
++	("zh", "我的角色状态", "无限", "按名称搜索"),
++])
++def test_estado_y_busqueda_sin_perder_la_ranura(app_robot, sim_valle, monkeypatch, idioma, titulo, infinita, buscar):
++	app = app_robot
++	monkeypatch.setattr(i18n, "_estado", i18n._estado.copy())
++	assert i18n.cargar(idioma) == idioma
++	j, _ = _con_perfil(app, sim_valle)
++	menu_pausa(app, j)
++	pausa = app.pila[-1]
++	assert [op.clave for op in pausa.opciones[-3:]] == ["local.estado", "local.inventario", None]
++	assert pausa.opciones[-1].texto == i18n.tr("Abandonar la partida")
++	dicho = _elegir(app, "local.estado")
++	assert isinstance(app.pila[-1], Dialogo)
++	assert titulo in dicho and "Álex 李" in dicho
++	_tecla(app, pygame.K_DOWN)
++	armadura = _tecla(app, pygame.K_DOWN)
++	assert "100" in armadura and infinita in armadura
++	_tecla(app, pygame.K_ESCAPE)
++	assert app.pila[-1] is pausa
++	assert buscar in _elegir(app, "local.inventario")
++	assert isinstance(app.pila[-1], InventarioLocal)
++	_tecla(app, pygame.K_RETURN)
++	assert isinstance(app.pila[-1], EntradaTexto)
++	consulta, indice = ("印", 4) if idioma == "zh" else ("rotu", 3)
++	app.paso(1 / 60, [pygame.event.Event(pygame.TEXTINPUT, text=consulta)])
++	assert j.yo["ranuras"][indice - 1][0] in _tecla(app, pygame.K_RETURN)
++	assert not j.acciones
++	_tecla(app, pygame.K_RETURN)
++	assert app.pila == [j] and j.acciones == [f"arma:{indice}"]
++
++
++def test_lista_vacia_busqueda_sin_resultados_y_puesto_cambiado(app_robot, sim_valle):
++	app = app_robot
++	j, _ = _con_perfil(app, sim_valle)
++	menu_pausa(app, j)
++	pausa = app.pila[-1]
++	filas, j.yo["ranuras"] = j.yo["ranuras"], []
++	assert "No hay objetos" in _elegir(app, "local.inventario")
++	assert app.pila[-1] is pausa
++	j.yo["ranuras"] = filas
++	_elegir(app, "local.inventario")
++	_tecla(app, pygame.K_RETURN)
++	app.paso(1 / 60, [pygame.event.Event(pygame.TEXTINPUT, text="xyz")])
++	assert "Sin resultados" in _tecla(app, pygame.K_RETURN)
++	_tecla(app, pygame.K_RETURN)
++	_tecla(app, pygame.K_RETURN)
++	assert "Caja" in _tecla(app, pygame.K_DOWN)
++	j.yo.update(vehiculo=9, asiento=1)
++	assert "inventario ha cambiado" in _tecla(app, pygame.K_RETURN)
++	assert not j.acciones and app.pila[-1] is pausa
++
++
++def test_regreso_respeta_la_espera_y_no_redirige_a_otro_compañero(app_robot, sim_valle):
++	app, sim = app_robot, sim_valle
++	j, s = _con_perfil(app, sim)
++	b, otro = _soldado(sim, True), _soldado(sim, True)
++	sim.t = 60.0
++	assert sim.cambiar_soldado(s, b.id)
++	menu_pausa(app, j)
++	pausa = app.pila[-1]
++	assert not any(o.clave == "local.inventario" for o in pausa.opciones)
++	assert "compañero" in _elegir(app, "local.estado")
++	_tecla(app, pygame.K_ESCAPE)
++	assert "sigue en pausa" in _elegir(app, "local.volver")
++	assert app.pila[-1] is pausa and not trucos_locales.resumen(sim)["original"]
++	sim.t += 60
++	b.escuadra = 2
++	assert sim.companeros_cambiables(s) == [otro]
++	assert "sigue en pausa" in _elegir(app, "local.volver")
++	assert app.pila[-1] is pausa and not j.acciones
++	assert trucos_locales.resumen(sim)["destino"] == b.id
++	_tecla(app, pygame.K_ESCAPE)
++	menu_pausa(app, j)
++	assert not any(o.clave == "local.volver" for o in app.pila[-1].opciones)
++	_tecla(app, pygame.K_ESCAPE)
++	b.escuadra = 1
++	menu_pausa(app, j)
++	_elegir(app, "local.volver")
++	assert app.pila == [j] and not j.acciones
++	assert trucos_locales.resumen(sim)["original"]
+diff --git a/pruebas/test_permanencia_local.py b/pruebas/test_permanencia_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..04cc35289ea1be27eb3f5b48d76bff06495d3a3e
+--- /dev/null
++++ b/pruebas/test_permanencia_local.py
+@@ -0,0 +1,87 @@
++"""Cuerpo original, inventario entre partidas y separación de perfiles locales."""
++from juego.nucleo.config import Config
++from juego.simulacion import trucos_locales as TL
++from juego.simulacion.simulacion import Simulacion
++
++
++def persona(sim, nombre="Luz", bot=False):
++	s = sim.añadir_soldado(nombre, "A", bot)
++	s.escuadra = 1
++	assert sim.aparecer(s, "base")
++	sim.t += 30
++	return s
++
++
++def test_sin_perfil_ni_fuente_local_no_hay_efecto(sim_valle, tmp_path):
++	sim = sim_valle
++	s = persona(sim)
++	cfg = Config(tmp_path / "opciones.json")
++	assert not TL.vincular(sim, s, cfg.obtener("trucos_locales"), cfg)
++	assert not TL.vincular(sim, s, {"fusion": "no"})
++	assert not TL.resumen(sim)
++	sim.opciones["invencible"] = True
++	assert not TL.activo(sim, s, "invencible")
++	otro = persona(sim, "Amiga")
++	assert not TL.vincular(sim, s, {"fusion": True})
++	assert not TL.activo(sim, otro, "fusion")
++
++
++def test_seguir_el_cuerpo_entre_tres_personas(sim_valle, tmp_path):
++	sim = sim_valle
++	cfg = Config(tmp_path / "opciones.json")
++	s = persona(sim)
++	a = persona(sim, "A", True)
++	b = persona(sim, "B", True)
++	assert TL.vincular(sim, s, {k: True for k in TL.CLAVES}, cfg)
++	s.puntos += 40
++	TL.paso(sim)
++	for amigo in (a, b):
++		sim.t += 30
++		assert sim.cambiar_soldado(s, amigo.id)
++		assert not TL.resumen(sim)["original"] and TL.resumen(sim)["destino"] == a.id
++		assert all(not TL.activo(sim, x, k) for x in (s, a, b) for k in TL.CLAVES)
++		s.puntos += 20
++		TL.paso(sim)
++	sim.t += 30
++	a.vivo = False
++	assert not TL.volver(sim) and not TL.resumen(sim)["original"]
++	a.vivo = True
++	assert TL.volver(sim) and TL.resumen(sim)["original"]
++	assert all(TL.activo(sim, s, k) for k in TL.CLAVES)
++	assert TL.resumen(sim)["puntos"] == 40
++	assert TL.resumen(sim)["partidas"] == 1
++
++
++def test_proteccion_infinita_sin_inflar_el_perfil(sim_valle, tmp_path):
++	path = tmp_path / "opciones.json"
++	cfg = Config(path)
++	s = persona(sim_valle, "Ana.Sol")
++	assert TL.vincular(sim_valle, s, {"fusion": True}, cfg)
++	assert TL.absorber(sim_valle, s, 50) == 10
++	assert TL.resumen(sim_valle)["infinito"]
++	assert not TL.resumen(sim_valle)["permanente"]
++	sim = Simulacion(sim_valle.mapa)
++	s2 = persona(sim, "Otra")
++	assert TL.vincular(sim, s2, {"permanente": True}, Config(path))
++	assert TL.absorber(sim, s2, 50) == 50
++	assert not TL.resumen(sim)["infinito"]
++	perfiles = Config(path).obtener("personajes_locales")
++	assert perfiles["ana.sol"]["blindaje"] == 100 and perfiles["ana.sol"]["infinito"]
++	assert perfiles["otra"]["blindaje"] == 0
++
++
++def test_equipo_temporal_no_se_regala_al_desactivar(sim_valle, tmp_path):
++	cfg = Config(tmp_path / "opciones.json")
++	s = persona(sim_valle)
++	original = {r.arma for r in s.ranuras}
++	assert TL.vincular(sim_valle, s, {"equipo": True, "permanente": True}, cfg)
++	assert len(s.ranuras) > len(original)
++	for _ in range(20):
++		TL.paso(sim_valle)
++	TL.guardar(sim_valle)
++	otro = Simulacion(sim_valle.mapa)
++	j = persona(otro)
++	naturales = {r.arma for r in j.ranuras}
++	assert TL.vincular(otro, j, {"permanente": True}, Config(cfg.ruta))
++	assert {r.arma for r in j.ranuras} <= (original | naturales)
++	assert TL.resumen(otro)["partidas"] == 2
+diff --git a/pruebas/test_proteccion_local.py b/pruebas/test_proteccion_local.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3343e08572a474061ee6ecb70b992bfa695ebdff
+--- /dev/null
++++ b/pruebas/test_proteccion_local.py
+@@ -0,0 +1,195 @@
++"""Reglas locales del cuerpo vinculado, sus cambios y las bajas de la simulación."""
++from juego.simulacion import datos, proteccion_local, trucos_locales
++
++
++def _soldado(sim, equipo="A", bot=True):
++	s = sim.añadir_soldado("Prueba", equipo, bot)
++	assert sim.aparecer(s, "base")
++	s.t_aparicion = -100.0
++	return s
++
++
++def _partida(sim, **claves):
++	s = _soldado(sim, bot=False)
++	trucos_locales.vincular(sim, s, claves)
++	return s
++
++
++def _vehiculo(sim):
++	return next(v for v in sim.vehiculos.values() if v.categoria == "tierra" and len(v.asientos) >= 2 and not v.ocupantes())
++
++
++def test_opciones_sueltas_no_habilitan_trucos(sim_valle):
++	sim = sim_valle
++	sim.opciones.update(invencible=True, devolver=True, contacto=True, salud=True)
++	s, b = _soldado(sim, bot=False), _soldado(sim, "B")
++	b.pos = list(s.pos)
++	sim.dañar_soldado(s, 15, b, "prueba", b.pos)
++	antes = s.vida
++	sim.paso()
++	assert s.vida == antes == 85 and b.vivo and b.vida == 100
++
++
++def test_daño_cero_de_serie_conserva_el_aviso_sin_perder_vida(sim_valle):
++	sim = sim_valle
++	s, b = _soldado(sim, bot=False), _soldado(sim, "B")
++	sim.opciones["daño_jugador"] = 0.0
++	sim.dañar_soldado(s, 20, b, "prueba", b.pos)
++	assert s.vida == b.vida == 100
++	assert [e["cantidad"] for e in sim.sacar_eventos() if e["tipo"] == "daño"] == [0]
++
++
++def test_devolver_antes_de_escalar_daño_del_personaje(sim_valle):
++	sim = sim_valle
++	s = _partida(sim, devolver=True, invencible=True)
++	b = _soldado(sim, "B")
++	sim.opciones["daño_jugador"] = 0
++	sim.dañar_soldado(s, 20, b, "prueba", b.pos)
++	assert s.vida == 100 and b.vida == 80
++
++
++def test_fusion_se_aplica_una_vez_despues_de_la_ayuda_nativa(sim_valle):
++	sim = sim_valle
++	s = _partida(sim, fusion=True)
++	b = _soldado(sim, "B")
++	sim.opciones["daño_jugador"] = 0.5
++	sim.dañar_soldado(s, 50, b, "prueba", b.pos)
++	assert s.vida == 95
++	assert [e["cantidad"] for e in sim.sacar_eventos() if e["tipo"] == "daño"] == [5]
++
++
++def test_salud_maxima_por_clase_reanima_pero_no_impide_una_baja(sim_valle):
++	sim = sim_valle
++	s = _partida(sim, salud=True)
++	b = _soldado(sim)
++	s.vida, s.sangrado, s.incapacitado_hasta = 1, 10, 0.001
++	s.arrastrado_por, b.arrastrando = b.id, s.id
++	sim.paso()
++	assert s.vivo and s.vida == datos.clases()[s.clase].get("vida", 100)
++	assert s.sangrado == 0 and not s.incapacitado
++	assert s.arrastrado_por is None and b.arrastrando is None
++	sim.dañar_soldado(s, 1000, None, "caida", None)
++	assert not s.vivo and s.muertes == 1
++	sim.paso()
++	assert not s.vivo
++
++
++def test_invencible_detiene_daño_directo_y_desgaste_sin_curacion_gratis(sim_valle):
++	sim = sim_valle
++	s = _partida(sim, invencible=True)
++	b = _soldado(sim, "B")
++	s.vida, s.sangrado = 35, 100
++	sim.paso()
++	sim.dañar_soldado(s, 1000, b, "prueba", b.pos)
++	sim.matar(s, b, "desangrado")
++	assert s.vivo and s.vida == 35 and s.sangrado == 0 and s.muertes == 0
++	assert b.bajas == 0 and not sim.kits
++
++
++def test_devolucion_unica_sin_duplicar_bajas_ni_gastar_proteccion(sim_valle, monkeypatch):
++	sim = sim_valle
++	s = _partida(sim, devolver=True, invencible=True)
++	b = _soldado(sim, "B")
++	antes = sim.tickets["B"]
++	sim.sacar_eventos()
++
++	def sin_absorcion(*_):
++		raise AssertionError("Doble absorción")
++
++	monkeypatch.setattr(trucos_locales, "absorber", sin_absorcion)
++	sim.dañar_soldado(s, 17, b, "prueba", b.pos)
++	assert (s.vida, b.vida) == (100, 83)
++	sim.dañar_soldado(s, 100, b, "prueba", b.pos)
++	assert s.bajas == b.muertes == 1 and not b.vivo
++	assert sim.tickets["B"] == antes - 1 and len(sim.kits) == 1
++	eventos = sim.sacar_eventos()
++	assert [e["quien"] for e in eventos if e["tipo"] == "daño"] == [b.id, b.id]
++	assert [e["victima"] for e in eventos if e["tipo"] == "muerte"] == [b.id]
++
++
++def test_no_devuelve_a_aliados_ni_a_un_atacante_que_ya_no_esta(sim_valle):
++	sim = sim_valle
++	s = _partida(sim, devolver=True)
++	amigo, b = _soldado(sim), _soldado(sim, "B")
++	sim.dañar_soldado(s, 10, amigo, "prueba", amigo.pos)
++	assert s.vida == 100
++	sim.opciones["fuego_amigo"] = True
++	sim.dañar_soldado(s, 10, amigo, "prueba", amigo.pos)
++	sim.dañar_soldado(s, 10, b, "explosion_vehiculo", b.pos)
++	sim.dañar_soldado(s, 10, None, "caida", None)
++	sim.quitar_soldado(b.id)
++	sim.dañar_soldado(s, 10, b, "prueba", b.pos)
++	assert s.vida == 60 and b.vida == amigo.vida == 100
++
++
++def test_contacto_respeta_altura_paredes_y_equipo(sim_valle, monkeypatch):
++	sim = sim_valle
++	s = _partida(sim, contacto=True)
++	amigo, b, alto = _soldado(sim), _soldado(sim, "B"), _soldado(sim, "B")
++	for otro in (amigo, b, alto):
++		otro.pos = list(s.pos)
++	alto.pos[2] += 6
++	with monkeypatch.context() as m:
++		m.setattr(sim.mapa, "cruza_pared", lambda *_: object())
++		proteccion_local.contactos(sim)
++		assert b.vivo
++	sim.paso()
++	assert s.vivo and amigo.vivo and alto.vivo and not b.vivo
++	assert b.muertes == s.bajas == 1
++	proteccion_local.contactos(sim)
++	assert b.muertes == s.bajas == 1
++
++
++def test_el_vehiculo_solo_hereda_proteccion_del_piloto_actual(sim_valle):
++	sim = sim_valle
++	s = _partida(sim, invencible=True, devolver=True)
++	b, colega, v = _soldado(sim, "B"), _soldado(sim), _vehiculo(sim)
++	vida = v.vida
++	sim._subir(s, v, 0)
++	sim._subir(colega, v, 1)
++	sim.dañar_vehiculo(v, 17, b, "prueba")
++	sim.destruir_vehiculo(v)
++	assert v.vida == vida and not v.destruido and b.vida == 83
++	v.en_llamas = True
++	sim.ticks = 29
++	sim.paso()
++	assert v.vida == vida and not v.en_llamas
++	sim._intercambiar_asientos(v, s, colega)
++	sim.dañar_vehiculo(v, 17, b, "prueba")
++	assert v.vida == vida - 17 and b.vida == 83
++	sim.destruir_vehiculo(v)
++	assert v.destruido and not colega.vivo and s.vivo
++	assert s.vehiculo is None and not v.ocupantes()
++
++
++def test_contacto_en_vehiculo_exige_el_mando_y_los_dos_enlaces(sim_valle):
++	sim = sim_valle
++	s = _partida(sim, contacto=True)
++	b, v = _soldado(sim, "B"), _vehiculo(sim)
++	b.pos = list(v.pos)
++	sim._subir(s, v, 1)
++	proteccion_local.contactos(sim)
++	assert b.vivo
++	sim._cambiar_asiento(s, 0)
++	v.asientos[0].ocupante = None
++	proteccion_local.contactos(sim)
++	assert b.vivo
++	v.asientos[0].ocupante = s.id
++	proteccion_local.contactos(sim)
++	assert not b.vivo and s.bajas == 1
++
++
++def test_al_cambiar_de_cuerpo_no_hereda_la_proteccion_ni_el_bot_ni_el_jugador(sim_valle):
++	sim = sim_valle
++	s = _partida(sim, invencible=True)
++	b = _soldado(sim)
++	s.escuadra = b.escuadra = 1
++	sim.t = 60
++	assert sim.cambiar_soldado(s, b.id)
++	for otro in (s, b):
++		sim.dañar_soldado(otro, 20, None, "caida", None)
++		assert otro.vida == 80
++	sim.t += 60
++	assert sim.cambiar_soldado(s, b.id)
++	sim.dañar_soldado(s, 20, None, "caida", None)
++	assert s.vida == 80
+diff --git a/setup_cx.py b/setup_cx.py
+index 43eaa6f0d68aee213942b49fd7e4bffb06654b26..2cf0241d0ecf37dad744052306e605b6d9d6d97d 100644
+--- a/setup_cx.py
++++ b/setup_cx.py
+@@ -47,4 +47,15 @@
+ if os.path.exists("editor.py"):
+ 	ejecutables.append(Executable("editor.py", base="gui", target_name="FrenteSonoroEditor.exe"))
+ 
++if os.environ.get("FRENTE_SOLO_LOCAL") == "1":
++	opciones["build_exe"] = os.path.join("dist", "FrenteSonoro cheats")
++	opciones["packages"] = [p for p in paquetes if p not in ("editor", "wx")]
++	opciones["excludes"].extend(["editor", "wx"])
++	opciones["include_files"].extend((n, n) for n in (
++		"LICENSE", "LICENCIAS.md", "LICENSES_en.md", "LICENSES_zh.md", "LICENCIA_CONTENIDOS.txt"))
++	compat = os.path.join(sys.base_prefix, "python3t.dll")
++	if os.path.isfile(compat):
++		opciones["include_files"].append((compat, "python3t.dll"))
++	ejecutables = [Executable("inicio_local.py", base="gui", target_name="FrenteSonoro cheats.exe")]
++
+ setup(name="FrenteSonoro", version=VERSION, description=NOMBRE, options={"build_exe": opciones}, executables=ejecutables)
