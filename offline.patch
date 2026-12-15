@@ -510,7 +510,7 @@ index 0000000000000000000000000000000000000000..df220103b9df1ac551a9bab7bb9436ba
 +								 "Return directly to your original character if available and resume play.", "如果初始角色可用，切回该角色并继续游戏。"), clave="local.volver"))
 +	return ops
 diff --git a/juego/nucleo/config.py b/juego/nucleo/config.py
-index 89c059d733dd952dee0fe80a2eaf84ab13b7d97d..aa89e9db7553d272d6c7bbe2c61e2eda7aeb792a 100644
+index 89c059d733dd952dee0fe80a2eaf84ab13b7d97d..e2b34d43a1525384a6f9dcdb285585a0f2c15fb9 100644
 --- a/juego/nucleo/config.py
 +++ b/juego/nucleo/config.py
 @@ -20,6 +20,8 @@
@@ -522,6 +522,17 @@ index 89c059d733dd952dee0fe80a2eaf84ab13b7d97d..aa89e9db7553d272d6c7bbe2c61e2eda
  	"general": {
  		"recursos_comprobados": "",       # 1.4.9: la versión cuyos recursos ya se compararon con su lista (juego/servicios/recursos.py)
  		"idioma": "auto",                 # «auto»: el de Windows si está traducido (cualquier español, en español); si no, inglés
+@@ -446,7 +448,10 @@ def de_fabrica(self, seccion: str | None = None) -> None:
+ 				self.datos[seccion] = copy.deepcopy(POR_DEFECTO[seccion])
+ 			else:
+ 				perfil = self.datos.get("perfil")
++				personajes = self.datos.get("personajes_locales")
+ 				self.datos = copy.deepcopy(POR_DEFECTO)
+ 				if perfil:
+ 					self.datos["perfil"] = perfil
++				if isinstance(personajes, dict):
++					self.datos["personajes_locales"] = personajes
+ 		self.guardar()
 diff --git a/juego/nucleo/procesador.py b/juego/nucleo/procesador.py
 index 008adb95d730453fb7f1fa03690e93efc4e5e532..37cf96a559d50a8bc185ee0238449690cfa7edd3 100644
 --- a/juego/nucleo/procesador.py
@@ -1805,10 +1816,10 @@ index 0000000000000000000000000000000000000000..bd9c98a1c7bebfce4a8d2b43a4644104
 +	assert trucos_locales.resumen(sim)["original"]
 diff --git a/pruebas/test_permanencia_local.py b/pruebas/test_permanencia_local.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..04cc35289ea1be27eb3f5b48d76bff06495d3a3e
+index 0000000000000000000000000000000000000000..eeb2ad3a5b8f9a8b1a084d058950c85357a9eca3
 --- /dev/null
 +++ b/pruebas/test_permanencia_local.py
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,107 @@
 +"""Cuerpo original, inventario entre partidas y separación de perfiles locales."""
 +from juego.nucleo.config import Config
 +from juego.simulacion import trucos_locales as TL
@@ -1896,6 +1907,26 @@ index 0000000000000000000000000000000000000000..04cc35289ea1be27eb3f5b48d76bff06
 +	assert TL.vincular(otro, j, {"permanente": True}, Config(cfg.ruta))
 +	assert {r.arma for r in j.ranuras} <= (original | naturales)
 +	assert TL.resumen(otro)["partidas"] == 2
++
++
++def test_restaurar_opciones_conserva_cada_personaje_y_apaga_trucos(sim_valle, tmp_path):
++	ruta = tmp_path / "opciones.json"
++	cfg = Config(ruta)
++	cfg.poner("trucos_locales", {k: True for k in TL.CLAVES})
++	for nombre in ("Ana.Sol", "Luz"):
++		sim = Simulacion(sim_valle.mapa)
++		s = persona(sim, nombre)
++		assert TL.vincular(sim, s, cfg.obtener("trucos_locales"), cfg)
++		s.puntos += 40
++		TL.paso(sim)
++		TL.guardar(sim)
++	antes = Config(ruta).obtener("personajes_locales")
++	assert set(antes) == {"ana.sol", "luz"}
++	assert all(p["infinito"] and p["equipo"] and p["puntos"] == 40 for p in antes.values())
++	Config(ruta).de_fabrica()
++	despues = Config(ruta)
++	assert despues.obtener("personajes_locales") == antes
++	assert despues.obtener("trucos_locales") == {k: False for k in TL.CLAVES}
 diff --git a/pruebas/test_proteccion_local.py b/pruebas/test_proteccion_local.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..3343e08572a474061ee6ecb70b992bfa695ebdff
