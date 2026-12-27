@@ -1,4 +1,5 @@
 source/
+delivery/
 venv/
 *.zip
 __pycache__/
