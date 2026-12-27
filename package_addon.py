@@ -105,6 +105,29 @@ def smoke(folder, out):
     print(data, flush=True)
 
 
+def normalize_launchers(folder):
+    """Drop the two local source directory names cx_Freeze leaves in launcher tracebacks."""
+    import marshal
+    from types import CodeType
+
+    def trim(code):
+        values = tuple(trim(v) if isinstance(v, CodeType) else v for v in code.co_consts)
+        return code.replace(co_filename=Path(code.co_filename).name, co_consts=values)
+
+    library = folder / "lib" / "library.zip"
+    clean = library.with_name("library-build.zip")
+    # This is the current interpreter's own fresh build, before creating the resource list.
+    with zipfile.ZipFile(library) as src, zipfile.ZipFile(clean, "x") as dst:
+        for info in src.infolist():
+            data = src.read(info)
+            if info.filename.startswith("__main__") and info.filename.endswith(".pyc"):
+                code = marshal.loads(data[16:])
+                data = data[:16] + marshal.dumps(trim(code))
+                check(str(Path.home()).encode().lower() not in data.lower(), info.filename)
+            dst.writestr(info, data)
+    clean.replace(library)
+
+
 def build(source, out):
     folder = out / NAME
     check(not folder.exists() and not (out / "smoke.json").exists(), "Choose an empty output directory")
@@ -128,6 +151,7 @@ def build(source, out):
     compilar.arreglar_abi3t()
     run([sys.executable, "-B", "herramientas/poner_numpy_antiguo.py", folder], source, 360, env)
     copy_data(source, folder, compilar)
+    normalize_launchers(folder)
     compilar.lista_recursos()
     smoke(folder, out)
     compilar.verificar_lista()
