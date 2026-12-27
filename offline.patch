@@ -29131,10 +29131,10 @@ HcmV?d00001
 
 diff --git a/inicio_local.py b/inicio_local.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e01e8e0ac92496a4410f191d51ae85b8200b6bc0
+index 0000000000000000000000000000000000000000..3fcf20e380f4d65eb6e9beaa76ead6b50e27f110
 --- /dev/null
 +++ b/inicio_local.py
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,127 @@
 +"""Frente Sonoro, edición independiente. Todo el contenido procede de la propia carpeta."""
 +from __future__ import annotations
 +
@@ -29196,6 +29196,16 @@ index 0000000000000000000000000000000000000000..e01e8e0ac92496a4410f191d51ae85b8
 +		sim.matar(s, None, "caida")
 +		if not s.vivo or any(tl.activo(sim, a, "invencible") for a in sim.soldados.values() if a is not s):
 +			raise RuntimeError("Unexpected protection scope")
++		from juego.simulacion import equipo_puerto as pb
++		for clave in pb.catálogo.PROTECCIONES:
++			if not pb.vestir(sim, clave):
++				raise RuntimeError("Unable to wear armour")
++		for clave in ("chaleco", "casco_moto", "mascara_gas", "mascarilla", "tapones_oidos", "guantes"):
++			if not pb.usar(sim, clave):
++				raise RuntimeError("Unable to wear personal gear")
++		resto = pb.absorber(sim, s, 100.)
++		if set(pb.prendas(sim, s)) != pb.PRENDAS or not 0 < resto < .001:
++			raise RuntimeError("Armour stacking check failed")
 +		from juego.comunidad import guardado
 +		from juego.interfaz.pantallas_partida import partida_guardable
 +		s.puntos += 17
@@ -29209,8 +29219,10 @@ index 0000000000000000000000000000000000000000..e01e8e0ac92496a4410f191d51ae85b8
 +		if (not tl.activo(n.f.sim, nuevo, "invencible") or len(nuevo.ranuras) != len(s.ranuras)
 +				or sum(1 for r in nuevo.ranuras if r.arma.startswith("pb_")) != 42):
 +			raise RuntimeError("Save lost original soldier or equipment")
++		if set(pb.prendas(n.f.sim, nuevo)) != pb.PRENDAS or pb.absorber(n.f.sim, nuevo, 100.) != resto:
++			raise RuntimeError("Save lost fused pieces")
 +		n.f.cerrar()
-+		return {"ok": True, "menu": titulos, "ticks": 100, "slots": len(s.ranuras),
++		return {"ok": True, "fused": len(pb.PRENDAS), "menu": titulos, "ticks": 100, "slots": len(s.ranuras),
 +				"soldiers": len(sim.soldados), "saved_and_resumed": True,
 +				"pb_slots": sum(1 for r in s.ranuras if r.arma.startswith("pb_"))}
 +	finally:
@@ -29439,7 +29451,7 @@ index 3ad4123ba3a21677e55566116f3aef5ad96c998e..c0ec0fdb051ec58d989d2df4b81cb593
  		elif t == "trampa" and e.get("para") == self.jid:
 diff --git a/juego/interfaz/menu_trucos.py b/juego/interfaz/menu_trucos.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5278d9cf3d13bcc140e53851dae56d90f0eb5ad1
+index 0000000000000000000000000000000000000000..ea0437d84c6042326a117909176f71d4e82a4c86
 --- /dev/null
 +++ b/juego/interfaz/menu_trucos.py
 @@ -0,0 +1,91 @@
@@ -29528,9 +29540,9 @@ index 0000000000000000000000000000000000000000..5278d9cf3d13bcc140e53851dae56d90
 +				)),
 +			casilla("fusion", _texto("Fusión de armadura", "Armour fusion", "护甲融合"),
 +				_texto(
-+					"Guarda el mejor valor de armadura de tu personaje aunque desactives Protagonista permanente. A partir de 100, la protección es infinita. La salud y la invencibilidad se ajustan aparte.",
-+					"Saves your best armour rating even with Persistent character off. At 100 or more, armour protection becomes infinite. Health and invincibility are separate options.",
-+					"即使关闭“保留主角”，也会保存角色的最高护甲值。达到或超过 100 后，护甲防护变为无限。生命值与无敌需另行设置。",
++					"A partir de 100 la protección es infinita. Ponte cada pieza para guardar sus ventajas sin desgaste. Se acumulan una vez por pieza, incluso si desactivas Protagonista permanente. La salud y la invencibilidad se ajustan aparte.",
++					"Armour is infinite at 100. Wear each piece to keep its benefits without wear. Each distinct item stacks once, even with Persistent character off. Your health and invincibility are separate.",
++					"护甲值达到 100 后防护无限。穿戴每件装备可永久保留其效果且不会磨损，每种只叠加一次。关闭“保留主角”后仍有效。生命值与无敌需另行设置。",
 +				)),
 +		]
 +		super().__init__(app, titulo, ops, intro=intro)
@@ -29683,10 +29695,10 @@ index 462c9dcacaf627497ba55f71570ce7d47884f151..5eead7e29524fe331ce1cd1266297d36
  		app.sonar("ui_error")
 diff --git a/juego/interfaz/pausa_local.py b/juego/interfaz/pausa_local.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..36cbd3a9ae4b559a9e3b1a4aa07a3bbc86f73499
+index 0000000000000000000000000000000000000000..510cf57e267e3e0b5e7bd1d18deb18b3add07e87
 --- /dev/null
 +++ b/juego/interfaz/pausa_local.py
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,188 @@
 +"""Consulta del protagonista y su inventario desde la pausa sin conexión."""
 +from __future__ import annotations
 +
@@ -29716,6 +29728,7 @@ index 0000000000000000000000000000000000000000..36cbd3a9ae4b559a9e3b1a4aa07a3bbc
 +	blindaje = str(datos["blindaje"])
 +	if datos["infinito"]:
 +		blindaje += ", " + _texto("infinita", "infinite", "无限")
++		blindaje += ". " + _texto("Piezas fusionadas, ", "Fused items, ", "已融合物品数，") + str(datos.get("fusionadas", 0))
 +	lineas = [
 +		f"{datos['nombre']}. {control}",
 +		_texto("Protagonista permanente", "Persistent character", "保留主角") + ", " + estado("permanente"),
@@ -30730,10 +30743,10 @@ index 0000000000000000000000000000000000000000..3ba7f3b6f5569639e746cb20fedafcbd
 +	return True
 diff --git a/juego/simulacion/equipo_puerto.py b/juego/simulacion/equipo_puerto.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..938f22dfb0bd17b1a1fc19d7d052459b51e7e28d
+index 0000000000000000000000000000000000000000..34991a8cd04183bb6f9d47208c2ecfeef08f1953
 --- /dev/null
 +++ b/juego/simulacion/equipo_puerto.py
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,286 @@
 +"""Adaptación de la colección para el cuerpo original en batallas locales."""
 +from copy import deepcopy
 +from math import cos, sin, radians, dist, hypot
@@ -30833,22 +30846,79 @@ index 0000000000000000000000000000000000000000..938f22dfb0bd17b1a1fc19d7d052459b
 +			return
 +
 +
++AISLAMIENTO = frozenset(("mascarilla", "mascara_gas", "tapones_oidos"))
++# El casco de moto es una prenda propia con la protección del casco balístico.
++PLACAS = {**catálogo.PROTECCIONES, "casco_moto": catálogo.PROTECCIONES["casco"]}
++PRENDAS = frozenset(PLACAS) | AISLAMIENTO | {"guantes"}
++
++
++def validar_prendas(*listas):
++	return sorted({k for fila in listas if isinstance(fila, (list, tuple, set, frozenset))
++				   for k in fila if isinstance(k, str) and k in PRENDAS})
++
++
++def prendas(sim, s):
++	from . import trucos_locales as tl
++	if tl.activo(sim, s, "fusion"):
++		return sim._trucos_locales.datos.get("fusionadas", ())
++	return ()
++
++
++def _fusionar(sim, s, claves):
++	from . import trucos_locales as tl
++	if not tl.activo(sim, s, "fusion"):
++		return False
++	p = sim._trucos_locales
++	actual = p.datos.get("fusionadas", [])
++	nuevas = validar_prendas(actual, claves)
++	if nuevas != actual:
++		p.datos["fusionadas"] = nuevas
++		p.pendiente = True
++		tl.guardar(sim)
++	return True
++
++
++def recuperar_prendas(sim, s):
++	"""Una partida anterior podía guardar piezas de uso temporal incluso con fusión."""
++	equipadas = [k for k, vida in getattr(s, "_protecciones_pb", {}).values() if vida > 0]
++	equipadas.extend(getattr(s, "_pb_aislamiento", ()))
++	if equipadas:
++		_fusionar(sim, s, equipadas)
++
++
++def al_aparecer(sim, s):
++	if not s.es_bot and "guantes" in prendas(sim, s):
++		for r in s.ranuras:
++			r.reponer()
++
++
 +def vestir(sim, clave):
 +	s = original(sim)
-+	if s and clave in catálogo.PROTECCIONES:
-+		_, zona, vida, _ = catálogo.PROTECCIONES[clave]
++	if s and clave in PLACAS:
++		if _fusionar(sim, s, [clave]):
++			return True
++		_, zona, vida, _ = PLACAS[clave]
 +		s.__dict__.setdefault("_protecciones_pb", {})[zona] = (clave, vida)
 +		return True
 +	return False
 +
 +
 +def absorber(sim, s, daño):
-+	piezas = getattr(s, "_protecciones_pb", {})
-+	if not piezas or daño <= 0 or original(sim) is not s:
++	if daño <= 0:
 +		return daño
 +	resto = daño
++	fijas = prendas(sim, s)
++	if fijas:
++		# Cada pieza protege el daño que dejó pasar la anterior, sin desgaste.
++		for k in fijas:
++			if k in PLACAS:
++				resto *= 1. - PLACAS[k][3] / 100
++		return resto
++	piezas = getattr(s, "_protecciones_pb", {})
++	if not piezas or original(sim) is not s:
++		return resto
 +	for zona, (k, vida) in tuple(piezas.items()):
-+		absorbido = min(vida, resto * catálogo.PROTECCIONES[k][3] / 100)
++		absorbido = min(vida, resto * PLACAS[k][3] / 100)
 +		resto -= absorbido
 +		if vida > absorbido:
 +			piezas[zona] = (k, vida - absorbido)
@@ -30863,11 +30933,13 @@ index 0000000000000000000000000000000000000000..938f22dfb0bd17b1a1fc19d7d052459b
 +	if not s or k not in catálogo.OBJETOS:
 +		return False
 +	if k in ("chaleco", "casco_moto"):
-+		return vestir(sim, "chaleco" if k == "chaleco" else "casco")
++		return vestir(sim, k)
 +	if k == "botiquin":
 +		heridas.curar(sim, s)
 +		s.vida = max(s.vida, datos.clases()[s.clase]["vida"])
 +	elif k in ("pilas", "guantes"):
++		if k == "guantes":
++			_fusionar(sim, s, [k])
 +		for r in s.ranuras:
 +			r.reponer()
 +	elif k in ("escaner", "camara_fotos"):
@@ -30893,8 +30965,9 @@ index 0000000000000000000000000000000000000000..938f22dfb0bd17b1a1fc19d7d052459b
 +			s.pos[2] = max(0., sim.mapa.suelo(*s.pos[:2])[0])
 +			s._pb_vuelo = False
 +		s.vz = 0.
-+	elif k in ("mascarilla", "mascara_gas", "tapones_oidos"):
-+		s.__dict__.setdefault("_pb_aislamiento", set()).add(k)
++	elif k in AISLAMIENTO:
++		if not _fusionar(sim, s, [k]):
++			s.__dict__.setdefault("_pb_aislamiento", set()).add(k)
 +	else:
 +		# Los objetos civiles sin uso militar se guardan como recuerdos del personaje.
 +		recuerdos = s.__dict__.setdefault("_pb_recuerdos", set())
@@ -30945,7 +31018,9 @@ index 0000000000000000000000000000000000000000..938f22dfb0bd17b1a1fc19d7d052459b
 +		for o in list(sim.soldados.values()):
 +			if not o.vivo or dist(o.pos, pos) > radio:
 +				continue
-+			prot = getattr(o, "_pb_aislamiento", set()) if original(sim) is o else set()
++			prot = set(prendas(sim, o))
++			if original(sim) is o:
++				prot.update(getattr(o, "_pb_aislamiento", ()))
 +			if k == "especial_aturdidora":
 +				if "tapones_oidos" in prot:
 +					continue
@@ -31083,7 +31158,7 @@ index 0000000000000000000000000000000000000000..b254f39f159e3a326a313a77dae6563c
 +				continue
 +			sim.matar(otro, s, "contacto")
 diff --git a/juego/simulacion/simulacion.py b/juego/simulacion/simulacion.py
-index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c9515bcec703 100644
+index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..c37577bcd9b5be1ccadee529d0780ff9eff0dca7 100644
 --- a/juego/simulacion/simulacion.py
 +++ b/juego/simulacion/simulacion.py
 @@ -21,7 +21,7 @@
@@ -31119,16 +31194,17 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		if not d:
  			log.warning("Vehículo desconocido en el mapa: %s", tipo)
  			return None
-@@ -389,6 +393,8 @@ def aparecer(self, s: Soldado, punto: str = "", clase: str = "", principal: str
+@@ -389,6 +393,9 @@ def aparecer(self, s: Soldado, punto: str = "", clase: str = "", principal: str
  
  		s.recargando_hasta = 0.0
  		s.t_aparicion = self.t
 +		trucos_locales.al_aparecer(self, s)
 +		equipo_local.actualizar(self, s)
++		equipo_puerto.al_aparecer(self, s)
  		if elegido["id"].startswith("vehiculo"):
  			v = self.vehiculos.get(int(elegido["id"][8:]))
  			i = None if v is None else travesia.asiento_para(v, s) if v.__dict__.get("mi_barco") else v.libre()
-@@ -451,12 +457,18 @@ def paso(self, dt: float = PASO) -> None:
+@@ -451,12 +458,18 @@ def paso(self, dt: float = PASO) -> None:
  			if not s.vivo:
  				continue
  			try:
@@ -31148,7 +31224,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  
  			except Exception:
  				log.exception("Fallo en el paso de un soldado")
-@@ -467,7 +479,9 @@ def paso(self, dt: float = PASO) -> None:
+@@ -467,7 +480,9 @@ def paso(self, dt: float = PASO) -> None:
  				s.supresion = max(0.0, s.supresion - 0.3 * dt)
  		for v in list(self.vehiculos.values()):
  			try:
@@ -31159,7 +31235,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  			except Exception:
  				log.exception("Fallo en el paso de un vehículo")
  		armas_sim.paso_balas(self, dt)
-@@ -475,6 +489,8 @@ def paso(self, dt: float = PASO) -> None:
+@@ -475,6 +490,8 @@ def paso(self, dt: float = PASO) -> None:
  		armas_sim.paso_minas(self)
  		if self.incendios and self.ticks % 15 == 0:
  			armas_sim.paso_incendios(self, 0.5)
@@ -31168,7 +31244,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		if self.ticks % 60 == 0:
  			self._reabastecer()
  			pistas.paso(self)
-@@ -536,6 +552,7 @@ def entrada(self, sid: int, e: Entrada) -> None:
+@@ -536,6 +553,7 @@ def entrada(self, sid: int, e: Entrada) -> None:
  
  	# ------------------------------------------------------------------ soldado a pie
  	def _paso_soldado(self, s: Soldado, dt: float) -> None:
@@ -31176,7 +31252,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		e = s.entrada
  		for a in e.acciones:
  			self._accion(s, a)
-@@ -545,6 +562,7 @@ def _paso_soldado(self, s: Soldado, dt: float) -> None:
+@@ -545,6 +563,7 @@ def _paso_soldado(self, s: Soldado, dt: float) -> None:
  			v = self.vehiculos.get(s.vehiculo)
  			if v is None or v.destruido:
  				s.vehiculo = None
@@ -31184,7 +31260,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  			else:
  				s.pos = list(v.pos)
  				s.velocidad = abs(v.velocidad)
-@@ -821,15 +839,18 @@ def cambiar_soldado(self, s: Soldado, destino: int | None = None) -> bool:
+@@ -821,15 +840,18 @@ def cambiar_soldado(self, s: Soldado, destino: int | None = None) -> bool:
  		if s.vivo and self.t - b.ultimo_daño < float(p.get("bloqueo_tras_daño_s", 2)) and not p.get("permitir_bajo_fuego", False):
  			self.evento("aviso", para=s.id, texto="cambio_bajo_fuego")
  			return False
@@ -31203,7 +31279,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		s.entrada = Entrada()
  		b.entrada = Entrada()
  		s.__dict__["t_cambio"] = self.t
-@@ -940,6 +961,7 @@ def _intercambiar_asientos(self, v: Vehiculo, a: Soldado, b: Soldado) -> None:
+@@ -940,6 +962,7 @@ def _intercambiar_asientos(self, v: Vehiculo, a: Soldado, b: Soldado) -> None:
  		v.asientos[ib].ocupante = a.id
  		a.asiento, b.asiento = ib, ia
  		for x in (a, b):
@@ -31211,7 +31287,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  			self.evento("asiento", quien=x.id, para=x.id, vehiculo=v.id, asiento=x.asiento, pos=list(v.pos))
  
  	def _destino_orden(self, dato: str):
-@@ -1128,6 +1150,7 @@ def _usar(self, s: Soldado) -> None:
+@@ -1128,6 +1151,7 @@ def _usar(self, s: Soldado) -> None:
  				s.clase = k.clase
  				s.ranuras = ranuras_de_clase(k.clase, "", self.nacion_de(s), self.fecha)
  				s.arma_actual = 0
@@ -31219,7 +31295,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  				k.clase = vieja
  				k.t = self.t
  				self.evento("kit", quien=s.id, para=s.id, clase=s.clase, pos=list(s.pos))
-@@ -1140,6 +1163,7 @@ def _subir(self, s: Soldado, v: Vehiculo, asiento: int) -> None:
+@@ -1140,6 +1164,7 @@ def _subir(self, s: Soldado, v: Vehiculo, asiento: int) -> None:
  			pass
  		s.vehiculo = v.id
  		s.asiento = asiento
@@ -31227,7 +31303,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		s.postura = "pie"
  		s.nadando = False
  		if v.equipo != s.equipo:
-@@ -1154,6 +1178,7 @@ def _subir(self, s: Soldado, v: Vehiculo, asiento: int) -> None:
+@@ -1154,6 +1179,7 @@ def _subir(self, s: Soldado, v: Vehiculo, asiento: int) -> None:
  	def bajar(self, s: Soldado, forzado: bool = False) -> None:
  		v = self.vehiculos.get(s.vehiculo) if s.vehiculo is not None else None
  		s.vehiculo = None
@@ -31235,7 +31311,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		if v is None:
  			return
  		for a in v.asientos:
-@@ -1201,6 +1226,7 @@ def _cambiar_asiento(self, s: Soldado, destino: int | None) -> None:
+@@ -1201,6 +1227,7 @@ def _cambiar_asiento(self, s: Soldado, destino: int | None) -> None:
  				v.asientos[s.asiento].ocupante = None
  				v.asientos[i].ocupante = s.id
  				s.asiento = i
@@ -31243,7 +31319,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  				self.evento("asiento", quien=s.id, para=s.id, vehiculo=v.id, asiento=i, pos=list(v.pos))
  				if not s.es_bot and i != 0 and v.asientos[0].ocupante is None and v.categoria != "fijo":
  					self.evento("aviso", para=s.id, texto="nadie_conduce")    # 1.4.10: cómo hacer que conduzca un soldado
-@@ -1211,22 +1237,30 @@ def _cambiar_asiento(self, s: Soldado, destino: int | None) -> None:
+@@ -1211,22 +1238,30 @@ def _cambiar_asiento(self, s: Soldado, destino: int | None) -> None:
  	def dañar_soldado(self, s: Soldado, cantidad: float, atacante: Soldado | None, arma: str, desde) -> None:
  		if not s.vivo or cantidad <= 0:
  			return
@@ -31278,7 +31354,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		s.vida -= cantidad
  		s.ultimo_daño = self.t
  		if desde is not None:
-@@ -1253,9 +1287,10 @@ def dañar_soldado(self, s: Soldado, cantidad: float, atacante: Soldado | None,
+@@ -1253,9 +1288,10 @@ def dañar_soldado(self, s: Soldado, cantidad: float, atacante: Soldado | None,
  
  
  	def matar(self, s: Soldado, atacante: Soldado | None, arma: str) -> None:
@@ -31290,7 +31366,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		s.vivo = False
  		s.vida = 0
  		s.sangrado = 0.0
-@@ -1301,6 +1336,8 @@ def dañar_vehiculo(self, v: Vehiculo, cantidad: float, atacante: Soldado | None
+@@ -1301,6 +1337,8 @@ def dañar_vehiculo(self, v: Vehiculo, cantidad: float, atacante: Soldado | None
  			return                                       # 1.4.11: sumergido solo le alcanzan torpedos y cargas de profundidad
  		if atacante is not None and v.equipo == atacante.equipo and v.ocupantes() and not self.opciones.get("fuego_amigo") and arma != "choque":
  			return
@@ -31299,7 +31375,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  		v.vida -= cantidad
  		if atacante is not None:
  			v.ultimo_atacante = atacante.id
-@@ -1318,7 +1355,7 @@ def dañar_vehiculo(self, v: Vehiculo, cantidad: float, atacante: Soldado | None
+@@ -1318,7 +1356,7 @@ def dañar_vehiculo(self, v: Vehiculo, cantidad: float, atacante: Soldado | None
  			self.destruir_vehiculo(v, atacante)
  
  	def destruir_vehiculo(self, v: Vehiculo, atacante: Soldado | None = None) -> None:
@@ -31308,7 +31384,7 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  			return
  		v.destruido = True
  		v.vida = 0
-@@ -1390,6 +1427,7 @@ def _reabastecer(self) -> None:
+@@ -1390,6 +1428,7 @@ def _reabastecer(self) -> None:
  				if math.hypot(v.pos[0] - x, v.pos[1] - y) < r * 1.5:
  					v.vida = min(v.vida_max, v.vida + v.vida_max * 0.04)
  					vehiculos_fisica.reabastecer(v)
@@ -31318,10 +31394,10 @@ index 555e516e218f21e2a08acd9ddaefa799e29ba0bb..5fde85f3f5625a05c9598201ce52c951
  	def _percepcion(self, parte: int | None = None) -> None:
 diff --git a/juego/simulacion/trucos_locales.py b/juego/simulacion/trucos_locales.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8f809e441239d74b31017c93b25525a49d2ce1ef
+index 0000000000000000000000000000000000000000..e297cb4d1688f6a06aa93156c9347da458331f91
 --- /dev/null
 +++ b/juego/simulacion/trucos_locales.py
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,256 @@
 +"""Perfil opcional vinculado al cuerpo original de una sola partida local."""
 +from __future__ import annotations
 +
@@ -31386,18 +31462,20 @@ index 0000000000000000000000000000000000000000..8f809e441239d74b31017c93b25525a4
 +	d = perfiles.get(clave) if isinstance(perfiles, dict) else None
 +	if not isinstance(d, dict) or d.get("version") != 1:
 +		d = {}
++	from . import equipo_puerto
 +	armas = d.get("equipo")
-+	p.datos = {"version": 1, "nombre": nombre, "partidas": _positivo(d.get("partidas")),
++	p.datos = {"version": 1, "fusionadas": equipo_puerto.validar_prendas(d.get("fusionadas")),
++			   "nombre": nombre, "partidas": _positivo(d.get("partidas")),
 +			   "puntos": _positivo(d.get("puntos")), "blindaje": _positivo(d.get("blindaje")),
 +			   "equipo": sorted({v for v in armas if isinstance(v, str) and v}) if isinstance(armas, list) else [],
 +			   "seleccion": d.get("seleccion") if isinstance(d.get("seleccion"), str) else ""}
 +	p.ultimo_puntaje = soldado.puntos
-+	# El juego base no lleva armadura personal. La pieza local da sólo protección,
-+	# sin convertir la vida en un número infinito ni cambiar datos de vehículos.
++	# Se conserva la capa de la versión anterior y se suman las prendas del personaje.
 +	if "fusion" in activas:
 +		p.datos["blindaje"] = max(TOPE, p.datos["blindaje"])
 +		p.pendiente = True
 +	p.datos["infinito"] = p.datos["blindaje"] >= TOPE
++	equipo_puerto.recuperar_prendas(sim, soldado)
 +	if soldado.vivo:
 +		al_aparecer(sim, soldado)
 +		from . import equipo_local
@@ -31408,7 +31486,7 @@ index 0000000000000000000000000000000000000000..8f809e441239d74b31017c93b25525a4
 +
 +def reanudar(sim, jugador_id, cfg):
 +	"""Aplica los ajustes actuales sin confundir al compañero con el protagonista al cargar."""
-+	from . import equipo_local
++	from . import equipo_local, equipo_puerto
 +	s = sim.soldados[jugador_id]
 +	p = getattr(sim, "_trucos_locales", None)
 +	opciones = cfg.obtener("trucos_locales", {})
@@ -31429,12 +31507,15 @@ index 0000000000000000000000000000000000000000..8f809e441239d74b31017c93b25525a4
 +		ids = actuales.get("equipo", [])
 +		if isinstance(ids, list):
 +			p.datos["equipo"] = sorted(set(p.datos["equipo"]).union(k for k in ids if isinstance(k, str) and k))
++	p.datos["fusionadas"] = equipo_puerto.validar_prendas(p.datos.get("fusionadas"),
++			actuales.get("fusionadas") if isinstance(actuales, dict) and actuales.get("version") == 1 else None)
 +	if "fusion" in p.opciones:
 +		p.datos["blindaje"] = max(TOPE, p.datos["blindaje"])
 +	p.datos["infinito"] = p.datos["blindaje"] >= TOPE
 +	p.pendiente = bool(p.opciones & {"permanente", "fusion"})
 +	p.ultimo_puntaje = s.puntos
 +	p.ultimo_equipo = None
++	equipo_puerto.recuperar_prendas(sim, s)
 +	if not p.iniciado and s.vivo:
 +		al_aparecer(sim, s)
 +	equipo_local.actualizar(sim, s)
@@ -31491,6 +31572,8 @@ index 0000000000000000000000000000000000000000..8f809e441239d74b31017c93b25525a4
 +		p.cuerpo = s
 +	p.ultimo_puntaje = s.puntos
 +	if _original(sim, p) and s.vivo:
++		from . import equipo_puerto
++		equipo_puerto.recuperar_prendas(sim, s)
 +		al_aparecer(sim, s)
 +
 +
@@ -31503,6 +31586,7 @@ index 0000000000000000000000000000000000000000..8f809e441239d74b31017c93b25525a4
 +			   and any(s is p.cuerpo for s in sim.companeros_cambiables(p.jugador)))
 +	return {"nombre": p.nombre, "original": propietario, "destino": p.cuerpo.id, "regreso": regreso,
 +			"blindaje": p.datos["blindaje"] if "fusion" in p.opciones else 0,
++			"fusionadas": len(p.datos.get("fusionadas", ())),
 +			"infinito": "fusion" in p.opciones and p.datos["infinito"],
 +			"partidas": p.datos["partidas"], "puntos": p.datos["puntos"],
 +			**{k: k in p.opciones for k in ("equipo", "permanente", "municion")}}
@@ -31920,18 +32004,114 @@ index 0000000000000000000000000000000000000000..014df0479fbce63951d0b51e3e2445c2
 +	assert not pb.entregar(sim_valle, "pb_sedan")
 +	assert not pb.vestir(sim_valle, "casco")
 +	assert not any(r.arma.startswith("pb_") for r in s.ranuras)
+diff --git a/pruebas/test_fusion_prendas.py b/pruebas/test_fusion_prendas.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a05f268ea47781fa6e88d4f2e5923ec01948a40
+--- /dev/null
++++ b/pruebas/test_fusion_prendas.py
+@@ -0,0 +1,90 @@
++"""Fusión por prenda, identidad y protección de las partidas guardadas."""
++from math import isclose
++from juego.nucleo.config import Config
++from juego.simulacion import equipo_puerto as pb, trucos_locales as tl
++from juego.simulacion.simulacion import Simulacion
++
++
++def _persona(sim, cfg, opciones, nombre="Río"):
++	s = sim.añadir_soldado(nombre, "A", False)
++	s.escuadra = 1
++	assert tl.vincular(sim, s, opciones, cfg)
++	assert sim.aparecer(s, "base")
++	sim.t += 30
++	return s
++
++
++def test_fusion_permanente_y_aislamiento(sim_valle, tmp_path):
++	archivo = tmp_path / "opciones.json"
++	cfg = Config(archivo)
++	sim = sim_valle
++	s = _persona(sim, cfg, {"fusion": True, "equipo": True})
++	resto = 100.
++	for k, (_, zona, vida, absorcion) in pb.PLACAS.items():
++		assert (pb.vestir(sim, k) if k != "casco_moto" else pb.usar(sim, k))
++		resto *= 1 - absorcion / 100
++		assert isclose(pb.absorber(sim, s, 100.), resto)
++		assert pb.vestir(sim, k)
++		assert isclose(pb.absorber(sim, s, 100.), resto)
++	assert pb.usar(sim, "chaleco")
++	for k in pb.AISLAMIENTO | {"guantes"}:
++		assert pb.usar(sim, k) and pb.usar(sim, k)
++	assert tl.resumen(sim)["fusionadas"] == 15
++	assert Config(archivo).obtener("personajes_locales")["río"]["fusionadas"] == sorted(pb.PRENDAS)
++	nueva = Simulacion(sim.mapa)
++	r = _persona(nueva, Config(archivo), {"fusion": True})
++	assert tl.resumen(nueva)["infinito"] and tl.resumen(nueva)["blindaje"] == 100
++	assert isclose(pb.absorber(nueva, r, tl.absorber(nueva, r, 100.)), resto * .2)
++	assert set(pb.prendas(nueva, r)) == pb.PRENDAS
++	prox = r.prox_disparo
++	assert pb.especial(nueva, r.pos, 10, {"pb": "especial_aturdidora"}, None)
++	assert r.prox_disparo == prox
++	vida = r.vida
++	assert pb.especial(nueva, r.pos, 10, {"pb": "especial_gas_letal", "daño": 50}, None)
++	assert r.vida == vida
++	fusil = next(f for f in r.ranuras if f.datos["modo"] == "bala" and f.maximo > 0)
++	fusil.reserva = 0
++	pb.al_aparecer(nueva, r)
++	assert fusil.reserva > 0
++	otro = Simulacion(sim.mapa)
++	o = _persona(otro, Config(archivo), {"fusion": True}, "Nube")
++	assert not pb.prendas(otro, o)
++	assert pb.absorber(otro, o, 100.) == 100.
++
++
++def test_fusion_apagada_y_reanudada(sim_valle, tmp_path):
++	archivo = tmp_path / "opciones.json"
++	sim = sim_valle
++	cfg = Config(archivo)
++	s = _persona(sim, cfg, {"fusion": True, "equipo": True})
++	assert pb.vestir(sim, "chaleco_ligero")
++	assert pb.vestir(sim, "chaleco_pesado")
++	assert isclose(pb.absorber(sim, s, 100), 6)
++	cfg.poner("trucos_locales", {"equipo": True, "permanente": True})
++	tl.reanudar(sim, s.id, cfg)
++	assert not pb.prendas(sim, s)
++	assert pb.absorber(sim, s, 100.) == 100
++	assert not tl.resumen(sim)["infinito"]
++	assert pb.vestir(sim, "casco")
++	assert pb.absorber(sim, s, 100.) == 60.
++	assert not s._protecciones_pb
++	assert pb.vestir(sim, "piernas")
++	cfg.poner("trucos_locales", {"fusion": True})
++	tl.reanudar(sim, s.id, cfg)
++	assert isclose(pb.absorber(sim, s, 100.), 1.2)
++	assert set(pb.prendas(sim, s)) == {"chaleco_ligero", "chaleco_pesado", "piernas"}
++	assert tl.resumen(sim)["infinito"]
++	assert tl.resumen(sim)["fusionadas"] == 3
++	assert tl.resumen(sim)["blindaje"] == 100
++
++
++def test_migrar_perfil_sin_inflar(sim_valle, tmp_path):
++	cfg = Config(tmp_path / "opciones.json")
++	cfg.poner("personajes_locales", {"río": {"version": 1, "blindaje": 125, "infinito": True,
++			"puntos": 40, "equipo": ["fusil"], "fusionadas": ["casco", "casco", None, 42, "error"]}})
++	s = _persona(sim_valle, cfg, {"fusion": True, "equipo": True})
++	assert tl.resumen(sim_valle)["blindaje"] == 125
++	assert tl.resumen(sim_valle)["puntos"] == 40
++	assert pb.prendas(sim_valle, s) == ["casco"]
++	assert pb.usar(sim_valle, "mascarilla")
++	assert tl.resumen(sim_valle)["fusionadas"] == 2
 diff --git a/pruebas/test_guardado_comunidad.py b/pruebas/test_guardado_comunidad.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9cd66582c462216adcf1906ab714fbfd4a2149a1
+index 0000000000000000000000000000000000000000..138bac92312ad12cdcdd412497d6119eea12b09f
 --- /dev/null
 +++ b/pruebas/test_guardado_comunidad.py
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,72 @@
 +"""Regresión de 1.4.12. La partida nativa conserva el cuerpo sin serializar la configuración."""
 +from juego.comunidad import guardado
 +from juego.interfaz import partida
 +from juego.interfaz.pantallas_partida import partida_guardable
 +from juego.mundo import catalogo
-+from juego.simulacion import trucos_locales as tl
++from juego.simulacion import equipo_puerto as pb, trucos_locales as tl
 +
 +
 +def _iniciar(app, tmp_path, monkeypatch, opciones):
@@ -31950,10 +32130,12 @@ index 0000000000000000000000000000000000000000..9cd66582c462216adcf1906ab714fbfd
 +	app = app_robot
 +	j, sim, s = _iniciar(app, tmp_path, monkeypatch, {k: True for k in tl.CLAVES})
 +	assert sim.con_trucos and len(s.ranuras) > 20
++	assert pb.vestir(sim, "chaleco")
 +	s.puntos += 11
 +	ruta = guardado.guardar(*partida_guardable(j))
 +	j.f.cerrar()
 +	# El perfil ganado después de guardar no se deshace al volver.
++	assert pb.vestir(sim, "casco")
 +	s.puntos += 4
 +	tl.guardar(sim)
 +	app.cfg.poner("trucos_locales", {"permanente": True, "fusion": True})
@@ -31963,6 +32145,7 @@ index 0000000000000000000000000000000000000000..9cd66582c462216adcf1906ab714fbfd
 +	assert otra._trucos_locales.cfg is app.cfg
 +	assert tl.resumen(otra)["partidas"] == 1
 +	assert tl.resumen(otra)["puntos"] == 15
++	assert set(pb.prendas(otra, r)) == {"chaleco", "casco"}
 +	assert tl.resumen(otra)["infinito"]
 +	assert not tl.activo(otra, r, "invencible")
 +	assert len(r.ranuras) < 20
@@ -31973,7 +32156,8 @@ index 0000000000000000000000000000000000000000..9cd66582c462216adcf1906ab714fbfd
 +
 +def test_guardar_en_otro_cuerpo_y_volver(app_robot, tmp_path, monkeypatch):
 +	app = app_robot
-+	j, sim, s = _iniciar(app, tmp_path, monkeypatch, {"invencible": True, "equipo": True})
++	j, sim, s = _iniciar(app, tmp_path, monkeypatch, {"invencible": True, "equipo": True, "fusion": True})
++	assert pb.vestir(sim, "casco")
 +	for b in sim.soldados.values():
 +		if b.es_bot and not b.vivo:
 +			sim.aparecer(b, "base")
@@ -31986,10 +32170,12 @@ index 0000000000000000000000000000000000000000..9cd66582c462216adcf1906ab714fbfd
 +	r = otra.soldados[n.jid]
 +	assert not tl.activo(otra, r, "invencible")
 +	assert not tl.resumen(otra)["original"]
++	assert not pb.prendas(otra, r)
 +	assert len(r.ranuras) < 20
 +	otra.t += 20
 +	assert tl.volver(otra)
 +	assert tl.activo(otra, r, "invencible")
++	assert pb.prendas(otra, r) == ["casco"]
 +	assert len(r.ranuras) > 20
 +	n.f.cerrar()
 diff --git a/pruebas/test_menu_trucos.py b/pruebas/test_menu_trucos.py

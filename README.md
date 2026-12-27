@@ -31,7 +31,7 @@ Switching to a squadmate pauses all eight effects. That squadmate never receives
 - **Defeat enemies on contact** applies to enemies you touch on foot or as a driver. It respects walls and height.
 - **All equipment** adds eligible portable items and their existing variants. The game has no separate attachment upgrade system. Mounted-only items remain at their seats.
 - **Replenish ammunition and supplies** covers personal, single-use and mounted items. Leaving a seat restores its ordinary stock for the next occupant.
-- **Armour fusion** gives the character a permanent armour rating of 100 and an infinite flag. This edition supplies the personal armour stat. It absorbs 80 percent of ordinary damage without running out. Switching the effect off leaves the saved rating intact. It works independently of Persistent character.
+- **Armour fusion** gives the character a permanent armour rating of 100 and an infinite flag. This edition supplies the personal armour stat. It absorbs 80 percent of ordinary damage without running out. Wear items from the Puerto Bravo equipment menu with Armour fusion on. Each of the ten armour pieces and the motorcycle helmet adds its own protection to whatever damage gets through, even if another item covers the same body part. Each distinct item counts once. Masks keep their gas protection, earplugs keep their stun protection, and work gloves resupply your soldier at spawn. The status screen counts up to 15 fused items. Switching fusion off pauses these benefits and keeps the record intact. Persistent character can remain off.
 
 
 ## Keeping your progress

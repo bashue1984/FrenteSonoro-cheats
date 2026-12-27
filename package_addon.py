@@ -99,7 +99,7 @@ def smoke(folder, out):
     run([folder / (NAME + ".exe"), "--check-local", report], out, 200, env)
     data = json.loads(report.read_bytes())
     check(data["ok"] and data["saved_and_resumed"] and len(data["menu"]) == 3
-          and data["ticks"] == 100 and data["pb_slots"] == 42, data)
+          and data["ticks"] == 100 and data["pb_slots"] == 42 and data["fused"] == 15, data)
     check(not (out / "unused-config").exists() and not (out / "missing-data").exists(),
           "Inherited a foreign directory")
     print(data, flush=True)

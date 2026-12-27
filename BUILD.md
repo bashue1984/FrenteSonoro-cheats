@@ -23,7 +23,7 @@ $env:SDL_AUDIODRIVER = 'dummy'
 $env:SDL_VIDEODRIVER = 'dummy'
 $env:FRENTE_IDIOMA = 'es'
 Push-Location source
-& ..\venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider pruebas/test_1412_guardar_y_trucos.py pruebas/test_pausa_local.py pruebas/test_menu_trucos.py pruebas/test_permanencia_local.py pruebas/test_proteccion_local.py pruebas/test_equipo_local.py pruebas/test_salto_local.py pruebas/test_guardado_comunidad.py pruebas/test_audio_puerto.py pruebas/test_equipo_puerto.py
+& ..\venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider pruebas/test_fusion_prendas.py pruebas/test_1412_guardar_y_trucos.py pruebas/test_pausa_local.py pruebas/test_menu_trucos.py pruebas/test_permanencia_local.py pruebas/test_proteccion_local.py pruebas/test_equipo_local.py pruebas/test_salto_local.py pruebas/test_guardado_comunidad.py pruebas/test_audio_puerto.py pruebas/test_equipo_puerto.py
 Pop-Location
 ```
 
@@ -33,6 +33,6 @@ Pop-Location
 & .\venv\Scripts\python.exe -B package_addon.py
 ```
 
-The builder uses the native cx_Freeze definition and data tools. It packages the game, editor, sound effects, maps, missions, languages, manuals and licences. A hidden test of the frozen executable uses temporary settings and save data. It verifies English, Spanish and Chinese menus, a local match, a save and resume, and all 42 Puerto Bravo weapon slots. No live player profiles, game keys, credentials or soundtrack files are required.
+The builder uses the native cx_Freeze definition and data tools. It packages the game, editor, sound effects, maps, missions, languages, manuals and licences. A hidden test of the frozen executable uses temporary settings and save data. It verifies English, Spanish and Chinese menus, a local match, a save and resume, all 42 Puerto Bravo weapon slots and the permanent protection of all 15 wearable items. No live player profiles, game keys, credentials or soundtrack files are required.
 
 The resulting portable ZIP, inventory, smoke report and receipt appear under **delivery**. The builder checks every file in the archive against the staged SHA-256 inventory. Only the ZIP belongs on the release page. Test settings and diagnostic reports should stay local. Use the optional `--source` and `--output` arguments for a different source checkout or empty output directory. Build again from the pinned revision when changing the code. The original game can remain installed separately.
